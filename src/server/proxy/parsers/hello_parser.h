@@ -1,8 +1,8 @@
-#ifndef HELLO_H
-#define HELLO_H
+#ifndef HELLO_PARSER_H
+#define HELLO_PARSER_H
 
 /**
- * hello.h - parser del mensaje de negociación de método (RFC 1928, sección 3).
+ * hello_parser.h - parser del mensaje de negociación de método (RFC 1928, sección 3).
  *
  * Cliente -> servidor:
  *

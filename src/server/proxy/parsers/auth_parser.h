@@ -1,8 +1,8 @@
-#ifndef AUTH_H
-#define AUTH_H
+#ifndef AUTH_PARSER_H
+#define AUTH_PARSER_H
 
 /**
- * auth.h - parser de la sub-negociación usuario/contraseña (RFC 1929).
+ * auth_parser.h - parser de la sub-negociación usuario/contraseña (RFC 1929).
  *
  * Cliente -> servidor:
  *

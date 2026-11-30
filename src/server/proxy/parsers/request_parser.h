@@ -1,8 +1,8 @@
-#ifndef REQUEST_H
-#define REQUEST_H
+#ifndef REQUEST_PARSER_H
+#define REQUEST_PARSER_H
 
 /**
- * request.h - parser del pedido SOCKSv5 (RFC 1928, sección 4) y
+ * request_parser.h - parser del pedido SOCKSv5 (RFC 1928, sección 4) y
  * serialización de la respuesta (sección 6).
  *
  * Cliente -> servidor:

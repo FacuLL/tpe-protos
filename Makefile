@@ -9,8 +9,11 @@
 #   make SANITIZE=1    compila con AddressSanitizer + UBSan
 
 CC       := gcc
-CPPFLAGS := -D_POSIX_C_SOURCE=200112L -Isrc/utils -Isrc/server -Isrc/server/shared -Isrc/server/proxy -Isrc/server/management
-CFLAGS   := -std=c11 -pedantic -pedantic-errors -Wall -Wextra -g -pthread -MMD -MP
+# todas las carpetas de src/ son include path: agregar una carpeta no requiere tocar el Makefile
+# (por eso los nombres de los headers tienen que ser únicos en todo src/)
+INC_DIRS := $(shell find src -type d)
+CPPFLAGS := -D_POSIX_C_SOURCE=200112L $(addprefix -I,$(INC_DIRS))
+CFLAGS  := -std=c11 -pedantic -pedantic-errors -Wall -Wextra -g -pthread -MMD -MP
 LDFLAGS  := -pthread
 LDLIBS   :=
 
@@ -26,10 +29,7 @@ BIN_DIR  := bin
 # sources
 
 UTILS_SRC  := $(wildcard $(SRC_DIR)/utils/*.c)
-SERVER_SRC := $(wildcard $(SRC_DIR)/server/*.c) \
-              $(wildcard $(SRC_DIR)/server/shared/*.c) \
-              $(wildcard $(SRC_DIR)/server/proxy/*.c) \
-              $(wildcard $(SRC_DIR)/server/management/*.c)
+SERVER_SRC := $(shell find $(SRC_DIR)/server -name '*.c')
 
 UTILS_OBJ  := $(UTILS_SRC:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
 SERVER_OBJ := $(SERVER_SRC:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)

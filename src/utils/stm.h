@@ -1,5 +1,5 @@
-#ifndef STM_H_wL7YxN65ZHqKGvCPrNbPtMJgL8B
-#define STM_H_wL7YxN65ZHqKGvCPrNbPtMJgL8B
+#ifndef STM_H
+#define STM_H
 
 /**
  * stm.c - pequeño motor de maquina de estados donde los eventos son los
@@ -34,7 +34,7 @@ struct state_machine {
     const struct state_definition *current;
 };
 
-struct selector_key *key;
+struct selector_key;  // declaración adelantada (antes definía una variable global `key` en cada .c)
 
 /**
  * definición de un estado de la máquina de estados

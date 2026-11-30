@@ -1,5 +1,5 @@
-#ifndef SELECTOR_H_W50GNLODsARolpHbsDsrvYvMsbT
-#define SELECTOR_H_W50GNLODsARolpHbsDsrvYvMsbT
+#ifndef SELECTOR_H
+#define SELECTOR_H
 
 #include <sys/time.h>
 #include <stdbool.h>

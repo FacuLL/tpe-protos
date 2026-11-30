@@ -28,3 +28,24 @@
   reply del request, con el código REP (éxito o error).
 - **Config:** leer `config_get()->io_buffer_size` al crear cada conexión, no
   una sola vez al arrancar.
+- **Logger (ya implementado):** llamar `log_access(user, client, dest_host,
+  dest_port, reply)` una vez por request, justo cuando se envía el reply (éxito
+  o error). `user` NULL si no hubo autenticación; `dest_host` es el FQDN o la IP
+  en texto **tal como la pidió el cliente**; `dest_port` en host byte order.
+  El logger limpia los caracteres de control, no hace falta validarlos antes.
+- **Métricas que faltan llamar:** `metrics_connection_opened/closed` al
+  aceptar/cerrar, `metrics_add_bytes_*` en copy, `metrics_auth_failed` cuando
+  `users_authenticate` da false.
+
+## Fran (parsers, 2ª entrega)
+
+- **Disector POP3:** reportar cada par usuario/contraseña con
+  `log_credentials(user, client, dest_host, dest_port, "POP3", username,
+  password)` y solo si `config_get()->disectors_enabled`.
+
+## Todos
+
+- **Informe:** el borrador está en `docs/informe.md`, con un `TODO (nombre)`
+  en cada sección que le toca a cada uno.
+- **README:** al agregar un binario u opción nueva (p. ej. el cliente de
+  management), actualizar `README.md`.

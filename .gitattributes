@@ -1,0 +1,3 @@
+# Todos los archivos de texto se guardan y se hacen checkout con LF,
+# sin importar core.autocrlf de cada máquina (se compila en Linux/WSL).
+* text=auto eol=lf

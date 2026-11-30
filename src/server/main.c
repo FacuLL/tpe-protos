@@ -22,6 +22,7 @@
 
 #include "args.h"
 #include "config.h"
+#include "logger.h"
 #include "metrics.h"
 #include "mgmt.h"
 #include "users.h"
@@ -127,7 +128,6 @@ main(const int argc, char **argv) {
             goto finally;
         }
     }
-    // TODO: inicializar logger
 
     // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
     // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
@@ -162,6 +162,13 @@ main(const int argc, char **argv) {
     selector = selector_new(SELECTOR_INITIAL);
     if (selector == NULL) {
         err_msg = "unable to create selector";
+        goto finally;
+    }
+
+    // el logger necesita el selector: escribe cuando el fd está listo (OP_WRITE)
+    // TODO: path del registro cuando la cátedra publique los argumentos; NULL = stdout
+    if (!logger_init(selector, NULL)) {
+        err_msg = "initializing logger";
         goto finally;
     }
 
@@ -214,7 +221,8 @@ finally:
 
     socksv5_pool_destroy();
     users_destroy();
-    // TODO: liberar logger
+    // después de selector_destroy: el selector ya no usa el fd y vaciamos la cola
+    logger_destroy();
 
     if (socks_fd >= 0) {
         close(socks_fd);

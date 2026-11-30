@@ -60,8 +60,10 @@ TEST_DIR   := test
 TEST_BIN   := $(BIN_DIR)/test
 CHECK_LIBS := $(shell pkg-config --libs check 2>/dev/null || echo -lcheck -lm -lrt)
 U          := $(SRC_DIR)/utils
+P          := $(SRC_DIR)/server/proxy/parsers
 
-TESTS := buffer_test netutils_test parser_test parser_utils_test selector_test stm_test users_test logger_test
+TESTS := buffer_test netutils_test parser_test parser_utils_test selector_test stm_test users_test logger_test \
+         hello_parser_test auth_parser_test request_parser_test
 
 $(TEST_BIN)/buffer_test:       $(TEST_DIR)/buffer_test.c
 $(TEST_BIN)/netutils_test:     $(TEST_DIR)/netutils_test.c     $(U)/netutils.c $(U)/buffer.c
@@ -71,6 +73,9 @@ $(TEST_BIN)/selector_test:     $(TEST_DIR)/selector_test.c
 $(TEST_BIN)/stm_test:          $(TEST_DIR)/stm_test.c          $(U)/stm.c
 $(TEST_BIN)/users_test:        $(TEST_DIR)/users_test.c        $(SRC_DIR)/server/shared/users.c
 $(TEST_BIN)/logger_test:       $(TEST_DIR)/logger_test.c       $(SRC_DIR)/server/shared/logger.c $(SRC_DIR)/server/shared/metrics.c $(U)/selector.c $(U)/buffer.c $(U)/netutils.c
+$(TEST_BIN)/hello_parser_test: $(TEST_DIR)/hello_parser_test.c $(P)/hello_parser.c $(U)/buffer.c
+$(TEST_BIN)/auth_parser_test:  $(TEST_DIR)/auth_parser_test.c  $(P)/auth_parser.c  $(U)/buffer.c
+$(TEST_BIN)/request_parser_test: $(TEST_DIR)/request_parser_test.c $(P)/request_parser.c $(U)/buffer.c
 
 $(TEST_BIN)/%:
 	@mkdir -p $(dir $@)

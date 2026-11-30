@@ -1,25 +1,223 @@
 /**
  * socks5nio.c - atención de conexiones SOCKSv5.
- *
- * STUB: por ahora acepta y cierra la conexión, para que el servidor
- * compile y el socket pasivo no quede eternamente "listo para leer".
- *
- * TODO: máquina de estados (hello, auth, request, resolve, connect, copy).
  */
+#include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "config.h"
+#include "stm.h"
+
+#include "socks5_connection.h"
 #include "socks5nio.h"
+
+#define N(x) (sizeof(x) / sizeof((x)[0]))
+
+static struct socks5_connection_data *socks_new(int client_fd);
+static void socks_destroy(struct socks5_connection_data *data);
+
+/** deben estar en el mismo orden que enum socks5_state (stm_init lo verifica) */
+static const struct state_definition socks5_states[] = {
+    {
+        .state          = HELLO_READ,
+        .on_arrival     = hello_read_init,
+        .on_departure   = hello_read_close,
+        .on_read_ready  = hello_read,
+    },
+    {
+        .state          = HELLO_WRITE,
+        .on_arrival     = hello_write_init,
+        .on_write_ready = hello_write,
+    },
+    {
+        .state          = AUTH_USERPASS_READ,
+        .on_arrival     = auth_read_init,
+        .on_departure   = auth_read_close,
+        .on_read_ready  = auth_read,
+    },
+    {
+        .state          = AUTH_USERPASS_WRITE,
+        .on_arrival     = auth_write_init,
+        .on_write_ready = auth_write,
+    },
+    {
+        .state          = REQUEST_READ,
+        .on_arrival     = request_read_init,
+        .on_departure   = request_read_close,
+        .on_read_ready  = request_read,
+    },
+    {
+        .state          = REQUEST_RESOLV,
+        .on_arrival     = request_resolv_init,
+        .on_block_ready = request_resolv_done,
+    },
+    {
+        .state          = REQUEST_CONNECTING,
+        .on_arrival     = request_connecting_init,
+        .on_write_ready = request_connecting,
+    },
+    {
+        .state          = REQUEST_WRITE,
+        .on_arrival     = request_write_init,
+        .on_write_ready = request_write,
+    },
+    {
+        .state          = COPY,
+        .on_arrival     = copy_init,
+        .on_read_ready  = copy_read,
+        .on_write_ready = copy_write,
+    },
+    { .state = DONE  },
+    { .state = ERROR },
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// Handlers del selector para client_fd y origin_fd: delegan en la máquina de
+// estados y cierran la conexión al llegar a un estado terminal.
+
+static void socksv5_read (struct selector_key *key);
+static void socksv5_write(struct selector_key *key);
+static void socksv5_block(struct selector_key *key);
+static void socksv5_close(struct selector_key *key);
+static void socksv5_done (struct selector_key *key);
+
+static const struct fd_handler socks5_handler = {
+    .handle_read  = socksv5_read,
+    .handle_write = socksv5_write,
+    .handle_block = socksv5_block,
+    .handle_close = socksv5_close,
+};
+
+static void
+socksv5_read(struct selector_key *key) {
+    const enum socks5_state st = stm_handler_read(&ATTACHMENT(key)->stm, key);
+    if (st == ERROR || st == DONE) {
+        socksv5_done(key);
+    }
+}
+
+static void
+socksv5_write(struct selector_key *key) {
+    const enum socks5_state st = stm_handler_write(&ATTACHMENT(key)->stm, key);
+    if (st == ERROR || st == DONE) {
+        socksv5_done(key);
+    }
+}
+
+static void
+socksv5_block(struct selector_key *key) {
+    const enum socks5_state st = stm_handler_block(&ATTACHMENT(key)->stm, key);
+    if (st == ERROR || st == DONE) {
+        socksv5_done(key);
+    }
+}
+
+/** el selector lo invoca al desregistrar cada fd */
+static void
+socksv5_close(struct selector_key *key) {
+    socks_destroy(ATTACHMENT(key));
+}
+
+/** desregistra y cierra ambos fds (cada desregistro libera una referencia) */
+static void
+socksv5_done(struct selector_key *key) {
+    // se copian antes: el último unregister libera la estructura
+    const int fds[] = {
+        ATTACHMENT(key)->client_fd,
+        ATTACHMENT(key)->origin_fd,
+    };
+    for (unsigned i = 0; i < N(fds); i++) {
+        if (fds[i] != -1) {
+            if (selector_unregister_fd(key->s, fds[i]) != SELECTOR_SUCCESS) {
+                abort();
+            }
+            close(fds[i]);
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
 
 void
 socksv5_passive_accept(struct selector_key *key) {
-    const int client = accept(key->fd, NULL, NULL);
-    if (client >= 0) {
-        close(client);
+    struct sockaddr_storage client_addr;
+    socklen_t client_addr_len = sizeof(client_addr);
+    struct socks5_connection_data *data = NULL;
+
+    const int client = accept(key->fd, (struct sockaddr *) &client_addr, &client_addr_len);
+    if (client == -1) {
+        return;
     }
+    if (selector_fd_set_nio(client) == -1) {
+        goto fail;
+    }
+    data = socks_new(client);
+    if (data == NULL) {
+        goto fail;
+    }
+    memcpy(&data->client_addr, &client_addr, client_addr_len);
+    data->client_addr_len = client_addr_len;
+
+    if (selector_register(key->s, client, &socks5_handler, OP_READ, data) != SELECTOR_SUCCESS) {
+        goto fail;
+    }
+    return;
+
+fail:
+    close(client);
+    socks_destroy(data);
 }
 
 void
 socksv5_pool_destroy(void) {
-    // nada que liberar todavía
+    // nada que liberar todavía (no hay pool)
+}
+
+static struct socks5_connection_data *
+socks_new(const int client_fd) {
+    struct socks5_connection_data *data = calloc(1, sizeof(*data));
+    if (data == NULL) {
+        return NULL;
+    }
+    data->client_fd  = client_fd;
+    data->origin_fd  = -1;
+    data->references = 1;
+
+    const size_t size = config_get()->io_buffer_size;
+    uint8_t *from_client_raw = malloc(size);
+    uint8_t *to_client_raw   = malloc(size);
+    if (from_client_raw == NULL || to_client_raw == NULL) {
+        free(from_client_raw);
+        free(to_client_raw);
+        free(data);
+        return NULL;
+    }
+    buffer_init(&data->from_client, size, from_client_raw);
+    buffer_init(&data->to_client,   size, to_client_raw);
+
+    data->stm.initial   = HELLO_READ;
+    data->stm.states    = socks5_states;
+    data->stm.max_state = N(socks5_states) - 1;
+    stm_init(&data->stm);
+
+    return data;
+}
+
+/** libera una referencia; destruye la conexión al liberar la última */
+static void
+socks_destroy(struct socks5_connection_data *data) {
+    if (data == NULL) {
+        return;
+    }
+    if (data->references > 1) {
+        data->references--;
+        return;
+    }
+    if (data->origin_resolution != NULL) {
+        freeaddrinfo(data->origin_resolution);
+    }
+    free(data->from_client.data);
+    free(data->to_client.data);
+    free(data);
 }

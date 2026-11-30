@@ -6,6 +6,9 @@
 /**
  * socks5nio - atención de conexiones SOCKSv5 (RFC 1928 / RFC 1929)
  * usando sockets no bloqueantes y el selector.
+ *
+ * Interfaz pública del proxy. El estado interno de cada conexión está en
+ * socks5_connection.h.
  */
 
 /** handler de lectura del socket pasivo SOCKS: acepta una conexión nueva */

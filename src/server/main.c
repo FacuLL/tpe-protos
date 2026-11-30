@@ -21,7 +21,10 @@
 #include <unistd.h>
 
 #include "args.h"
+#include "config.h"
+#include "metrics.h"
 #include "mgmt.h"
+#include "users.h"
 #include "selector.h"
 #include "socks5nio.h"
 
@@ -114,7 +117,17 @@ main(const int argc, char **argv) {
     int              mgmt_fd  = -1;
     int              ret      = 0;
 
-    // TODO: inicializar módulos (usuarios desde args.users, métricas, logger)
+    config_init(&args);
+    metrics_init();
+    users_init();
+    for (int i = 0; i < MAX_USERS && args.users[i].name != NULL; i++) {
+        if (users_add(args.users[i].name, args.users[i].pass) != USERS_OK) {
+            fprintf(stderr, "invalid user: %s\n", args.users[i].name);
+            ret = 1;
+            goto finally;
+        }
+    }
+    // TODO: inicializar logger
 
     // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
     // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
@@ -200,7 +213,8 @@ finally:
     selector_close();
 
     socksv5_pool_destroy();
-    // TODO: liberar módulos (usuarios, métricas, logger)
+    users_destroy();
+    // TODO: liberar logger
 
     if (socks_fd >= 0) {
         close(socks_fd);

@@ -57,6 +57,7 @@ make SANITIZE=1 # compila con AddressSanitizer + UBSan
 | Opción | Descripción | Default |
 |---|---|---|
 | `-h` | Imprime la ayuda y termina. | |
+| `-a <user>:<pass>` | Administrador del servicio de management (hasta 10). Son una lista aparte de los usuarios del proxy. | |
 | `-l <addr>` | Dirección donde escucha el proxy SOCKS. | `0.0.0.0` |
 | `-p <port>` | Puerto del proxy SOCKS. | `1080` |
 | `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` |

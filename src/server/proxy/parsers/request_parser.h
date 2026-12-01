@@ -34,7 +34,11 @@
 #include "buffer.h"
 #include "socks5.h"
 
-/** dirección destino; el miembro válido lo indica `dest_atyp' */
+/**
+ * dirección destino; el miembro válido lo indica `dest_atyp'.
+ * `ipv4' e `ipv6' quedan completos (familia y puerto incluidos), listos para
+ * pasarle a connect().
+ */
 union socks5_addr {
     /** FQDN terminado en '\0' (largo máximo 255) */
     char                fqdn[256];
@@ -77,7 +81,7 @@ struct request_parser {
     uint8_t read;
 };
 
-/** inicializa el parser. `p->request' debe estar seteado */
+/** inicializa el parser y deja `*p->request' en cero. `p->request' debe estar seteado */
 void request_parser_init(struct request_parser *p);
 
 enum request_state request_parser_feed(struct request_parser *p, uint8_t b);

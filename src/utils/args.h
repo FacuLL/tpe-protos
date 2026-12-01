@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #define MAX_USERS 10
+#define MAX_ADMINS 10
 
 struct users
 {
@@ -22,6 +23,8 @@ struct socks5args
     bool disectors_enabled;
 
     struct users users[MAX_USERS];
+    /** administradores de management, separados de los usuarios del proxy */
+    struct users admins[MAX_ADMINS];
 };
 
 /**

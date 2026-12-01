@@ -32,7 +32,8 @@
 #define PORT_STR_LEN      6     /* "65535" + '\0' */
 #define LISTEN_BACKLOG    SOMAXCONN
 #define SELECTOR_INITIAL  1024
-#define SELECT_TIMEOUT_S  10
+#define SELECT_TIMEOUT_S  1     /* también marca cada cuánto se revisan los timeouts */
+#define MIN_CONNECTIONS   500   /* conexiones simultáneas que pide el enunciado */
 
 static volatile sig_atomic_t done = false;
 
@@ -142,6 +143,14 @@ main(const int argc, char **argv) {
     }
     fprintf(stdout, "SOCKSv5 listening on %s:%hu\n", args.socks_addr, args.socks_port);
 
+    // el tope de conexiones sale del límite de fds que el sistema le dio al proceso
+    const size_t max_connections = socksv5_init();
+    fprintf(stdout, "Accepting up to %zu concurrent connections\n", max_connections);
+    if (max_connections < MIN_CONNECTIONS) {
+        fprintf(stderr, "warning: fd limit too low for %d connections (raise it with ulimit -n)\n",
+                MIN_CONNECTIONS);
+    }
+
     mgmt_fd = create_passive_socket(args.mng_addr, args.mng_port, &err_msg);
     if (mgmt_fd < 0) {
         goto finally;
@@ -202,6 +211,7 @@ main(const int argc, char **argv) {
             err_msg = "serving";
             goto finally;
         }
+        socksv5_timeout_sweep(selector);
     }
     fprintf(stdout, "Signal received, cleaning up and exiting\n");
 

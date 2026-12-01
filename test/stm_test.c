@@ -16,10 +16,11 @@ struct data {
     unsigned i;
 };
 
-static void
+static unsigned
 on_arrival(const unsigned state, struct selector_key *key) {
     struct data *d = (struct data *)key->data;
     d->arrived[state] = true;
+    return state;
 }
 
 static void

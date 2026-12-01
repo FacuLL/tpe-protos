@@ -1,12 +1,18 @@
 /**
  * socks5nio.c - atención de conexiones SOCKSv5.
  */
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config.h"
+#include "metrics.h"
 #include "stm.h"
 
 #include "socks5_connection.h"
@@ -14,10 +20,34 @@
 
 #define N(x) (sizeof(x) / sizeof((x)[0]))
 
+/** máximo sin actividad desde el accept hasta terminar el request (anti slowloris) */
+#define SOCKS5_HANDSHAKE_TIMEOUT_S 30
+/** máximo sin tráfico en COPY */
+#define SOCKS5_IDLE_TIMEOUT_S      300
+
+/**
+ * fds que no son de conexiones SOCKS: stdin/stdout/stderr, los dos sockets
+ * pasivos, el fd de reserva, el log, clientes de management y los fds
+ * temporales de getaddrinfo.
+ */
+#define SOCKS5_RESERVED_FDS        16
+
+/** conexiones vivas (lista doblemente enlazada), para los timeouts */
+static struct socks5_connection_data *connections = NULL;
+
+/**
+ * fd de reserva: si accept falla por falta de fds se cierra este para poder
+ * aceptar y rechazar la conexión pendiente.
+ */
+static int spare_fd = -1;
+
+/** tope de conexiones simultáneas (socksv5_init) y conexiones abiertas ahora */
+static size_t max_connections  = 0;
+static size_t open_connections = 0;
+
 static struct socks5_connection_data *socks_new(int client_fd);
 static void socks_destroy(struct socks5_connection_data *data);
 
-/** deben estar en el mismo orden que enum socks5_state (stm_init lo verifica) */
 static const struct state_definition socks5_states[] = {
     {
         .state          = HELLO_READ,
@@ -72,9 +102,7 @@ static const struct state_definition socks5_states[] = {
     { .state = ERROR },
 };
 
-////////////////////////////////////////////////////////////////////////////////
-// Handlers del selector para client_fd y origin_fd: delegan en la máquina de
-// estados y cierran la conexión al llegar a un estado terminal.
+// Handlers del selector
 
 static void socksv5_read (struct selector_key *key);
 static void socksv5_write(struct selector_key *key);
@@ -82,15 +110,24 @@ static void socksv5_block(struct selector_key *key);
 static void socksv5_close(struct selector_key *key);
 static void socksv5_done (struct selector_key *key);
 
-static const struct fd_handler socks5_handler = {
+const struct fd_handler socks5_handler = {
     .handle_read  = socksv5_read,
     .handle_write = socksv5_write,
     .handle_block = socksv5_block,
     .handle_close = socksv5_close,
 };
 
+/** segundos de CLOCK_MONOTONIC (no salta si cambia la hora del sistema) */
+static time_t
+now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec;
+}
+
 static void
 socksv5_read(struct selector_key *key) {
+    ATTACHMENT(key)->last_activity = now_seconds();
     const enum socks5_state st = stm_handler_read(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -99,6 +136,7 @@ socksv5_read(struct selector_key *key) {
 
 static void
 socksv5_write(struct selector_key *key) {
+    ATTACHMENT(key)->last_activity = now_seconds();
     const enum socks5_state st = stm_handler_write(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -107,7 +145,14 @@ socksv5_write(struct selector_key *key) {
 
 static void
 socksv5_block(struct selector_key *key) {
-    const enum socks5_state st = stm_handler_block(&ATTACHMENT(key)->stm, key);
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    if (s->resolv_job == NULL) {
+        // notificación de una resolución abandonada cuyo fd se reusó para otra
+        // conexión: no es para esta (stm abortaría sin on_block_ready)
+        return;
+    }
+    s->last_activity = now_seconds();
+    const enum socks5_state st = stm_handler_block(&s->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
     }
@@ -147,6 +192,24 @@ socksv5_passive_accept(struct selector_key *key) {
 
     const int client = accept(key->fd, (struct sockaddr *) &client_addr, &client_addr_len);
     if (client == -1) {
+        if ((errno == EMFILE || errno == ENFILE) && spare_fd != -1) {
+            // sin fds la conexión queda en el backlog y pselect avisa de nuevo
+            // en cada vuelta (loop al 100% de CPU). Se libera el fd de reserva
+            // para aceptarla y cerrarla en el acto.
+            close(spare_fd);
+            const int rejected = accept(key->fd, NULL, NULL);
+            if (rejected != -1) {
+                close(rejected);
+            }
+            spare_fd = open("/dev/null", O_RDONLY);
+        }
+        return;
+    }
+    if (open_connections >= max_connections) {
+        // lleno: se acepta solo para sacarla del backlog (si no, pselect avisa
+        // en cada vuelta) y se cierra. Así toda conexión aceptada tiene
+        // garantizado su fd hacia el origen.
+        close(client);
         return;
     }
     if (selector_fd_set_nio(client) == -1) {
@@ -169,9 +232,52 @@ fail:
     socks_destroy(data);
 }
 
+size_t
+socksv5_init(void) {
+    // fds que el proceso puede abrir; el selector (pselect) además no admite
+    // fds >= FD_SETSIZE, así que no sirve contar más allá de eso
+    size_t usable = FD_SETSIZE;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY
+        && rl.rlim_cur < usable) {
+        usable = (size_t) rl.rlim_cur;
+    }
+
+    // cada conexión usa dos fds: cliente y origen
+    max_connections = usable > SOCKS5_RESERVED_FDS ? (usable - SOCKS5_RESERVED_FDS) / 2 : 0;
+
+    spare_fd = open("/dev/null", O_RDONLY);
+    return max_connections;
+}
+
+void
+socksv5_timeout_sweep(fd_selector s) {
+    static time_t last_sweep = 0;
+    const time_t now = now_seconds();
+    if (now == last_sweep) {
+        return;   // a lo sumo una pasada por segundo
+    }
+    last_sweep = now;
+
+    struct socks5_connection_data *next;
+    for (struct socks5_connection_data *c = connections; c != NULL; c = next) {
+        next = c->next;   // socksv5_done puede liberar `c'
+        const time_t limit = stm_state(&c->stm) == COPY
+                           ? SOCKS5_IDLE_TIMEOUT_S
+                           : SOCKS5_HANDSHAKE_TIMEOUT_S;
+        if (now - c->last_activity >= limit) {
+            struct selector_key key = { .s = s, .fd = c->client_fd, .data = c };
+            socksv5_done(&key);
+        }
+    }
+}
+
 void
 socksv5_pool_destroy(void) {
-    // nada que liberar todavía (no hay pool)
+    if (spare_fd != -1) {
+        close(spare_fd);
+        spare_fd = -1;
+    }
 }
 
 static struct socks5_connection_data *
@@ -201,6 +307,16 @@ socks_new(const int client_fd) {
     data->stm.max_state = N(socks5_states) - 1;
     stm_init(&data->stm);
 
+    data->last_activity = now_seconds();
+    data->next = connections;
+    if (connections != NULL) {
+        connections->prev = data;
+    }
+    connections = data;
+    open_connections++;
+
+    // balanceado con metrics_connection_closed en socks_destroy
+    metrics_connection_opened();
     return data;
 }
 
@@ -214,10 +330,23 @@ socks_destroy(struct socks5_connection_data *data) {
         data->references--;
         return;
     }
+    request_resolv_abandon(data);   // si se destruye mientras resuelve (timeout, apagado)
+
+    if (data->prev != NULL) {
+        data->prev->next = data->next;
+    } else {
+        connections = data->next;
+    }
+    if (data->next != NULL) {
+        data->next->prev = data->prev;
+    }
+    open_connections--;
+
     if (data->origin_resolution != NULL) {
         freeaddrinfo(data->origin_resolution);
     }
     free(data->from_client.data);
     free(data->to_client.data);
     free(data);
+    metrics_connection_closed();
 }

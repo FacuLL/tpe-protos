@@ -9,6 +9,7 @@
  */
 #include <netdb.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #include "buffer.h"
 #include "selector.h"
@@ -74,6 +75,9 @@ struct socks5_connection_data {
     /** resultado de getaddrinfo del destino; se libera al destruir la conexión */
     struct addrinfo *origin_resolution;
 
+    /** resolución en curso (solo en REQUEST_RESOLV); ver request_resolv_abandon */
+    struct resolv_job *resolv_job;
+
     /** usuario autenticado ("" si no hubo autenticación); sobrevive a la etapa auth */
     char username[SOCKS5_AUTH_MAX_LEN + 1];
 
@@ -97,8 +101,20 @@ struct socks5_connection_data {
 
     /** cantidad de fds registrados en el selector que apuntan a esta estructura */
     unsigned references;
+
+    /** último evento de I/O (segundos de CLOCK_MONOTONIC), para los timeouts */
+    time_t last_activity;
+
+    /** lista de conexiones vivas, para recorrerlas en socksv5_timeout_sweep */
+    struct socks5_connection_data *prev, *next;
 };
 
 #define ATTACHMENT(key) ((struct socks5_connection_data *)(key)->data)
+
+/**
+ * handler del selector para los fds de una conexión SOCKSv5 (cliente y origen).
+ * Definido en socks5nio.c; los estados lo usan para registrar origin_fd.
+ */
+extern const struct fd_handler socks5_handler;
 
 #endif

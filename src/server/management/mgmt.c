@@ -2,7 +2,10 @@
  * mgmt.c - servicio de monitoreo y configuración.
  */
 #include <errno.h>
+#include <inttypes.h>
+#include <stdarg.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -10,12 +13,20 @@
 #include <unistd.h>
 
 #include "buffer.h"
+#include "config.h"
+#include "metrics.h"
 #include "mgmt.h"
+#include "users.h"
 
 /** tope de un pedido, contando el fin de línea */
 #define MGMT_LINE_MAX     1024
-/** buffer de salida (capaz después se agranda para USERS y METRICS) */
-#define MGMT_OUTPUT_SIZE  4096
+/**
+ * buffer de salida. Tiene que entrar la respuesta más larga, que es USERS con la lista llena:
+ * "+OK\r\n", cada nombre de hasta 255 bytes con su \r\n, y ".\r\n" (unos 33 KB)
+ */
+#define MGMT_OUTPUT_SIZE  (5 + USERS_CAPACITY * (USERS_MAX_NAME_LEN + 2) + 3)
+/** SET BUFFER acepta hasta 7 dígitos, el máximo (1048576) tiene 7 */
+#define MGMT_MAX_BUFFER_DIGITS       7
 /** el Greeting del protocolo */
 #define MGMT_GREETING     "+OK BOBI-P 1\r\n"
 /** el comando que más argumentos lleva tiene 2 (AUTH, ADDUSER, PASSWD, SET) */
@@ -73,6 +84,24 @@ static bool output_append(struct management_connection *connection, const char *
     }
     memcpy(destination, s, len);
     buffer_write_adv(&connection->output, len);
+    return true;
+}
+
+/** como output_append, pero arma el texto con un formato de printf. Da false si no entra */
+static bool output_append_format(struct management_connection *connection, const char *format, ...) {
+    size_t free_space;
+    char *destination = (char *) buffer_write_ptr(&connection->output, &free_space);
+
+    va_list arguments;
+    va_start(arguments, format);
+    const int length = vsnprintf(destination, free_space, format, arguments);
+    va_end(arguments);
+
+    // vsnprintf también escribe el '\0' del final, por eso con length == free_space ya no entra
+    if (length < 0 || (size_t) length >= free_space) {
+        return false;
+    }
+    buffer_write_adv(&connection->output, length);
     return true;
 }
 
@@ -178,6 +207,187 @@ static void command_quit(struct management_connection *connection, const struct 
     connection->close_after_reply = true;
 }
 
+/** agrega una línea "nombre valor" a la respuesta de METRICS */
+static void append_metric(struct management_connection *connection, const char *name, uint64_t value) {
+    output_append_format(connection, "%s %" PRIu64 "\r\n", name, value);
+}
+
+/** nombre de cada contador de respuestas SOCKS, en el orden de los códigos REP de RFC 1928 */
+static const char *reply_metric_names[METRICS_REPLY_CODES] = {
+    "reply_succeeded",
+    "reply_general_failure",
+    "reply_not_allowed",
+    "reply_network_unreachable",
+    "reply_host_unreachable",
+    "reply_connection_refused",
+    "reply_ttl_expired",
+    "reply_command_not_supported",
+    "reply_address_not_supported",
+};
+
+static void command_metrics(struct management_connection *connection, const struct request *request) {
+    (void) request;
+    struct metrics_snapshot metrics;
+    metrics_get(&metrics);
+
+    output_append(connection, "+OK\r\n");
+    append_metric(connection, "start_time",                 (uint64_t) metrics.start_time);
+    append_metric(connection, "historic_connections",       metrics.historic_connections);
+    append_metric(connection, "current_connections",        metrics.current_connections);
+    append_metric(connection, "max_concurrent_connections", metrics.max_concurrent_connections);
+    append_metric(connection, "bytes_client_to_origin",     metrics.bytes_client_to_origin);
+    append_metric(connection, "bytes_origin_to_client",     metrics.bytes_origin_to_client);
+    for (size_t i = 0; i < METRICS_REPLY_CODES; i++) {
+        append_metric(connection, reply_metric_names[i], metrics.replies[i]);
+    }
+    append_metric(connection, "auth_failures",              metrics.auth_failures);
+    append_metric(connection, "log_lines_dropped",          metrics.log_lines_dropped);
+    output_append(connection, ".\r\n");
+}
+
+/** users_foreach la llama una vez por usuario. 'data' es la conexión que pidió USERS */
+static void append_user_name(const char *name, void *data) {
+    struct management_connection *connection = data;
+    output_append_format(connection, "%s\r\n", name);
+}
+
+static void command_users(struct management_connection *connection, const struct request *request) {
+    (void) request;
+    output_append(connection, "+OK\r\n");
+    users_foreach(append_user_name, connection);
+    output_append(connection, ".\r\n");
+}
+
+/** letras ASCII, dígitos, '_' y '-', lo que el protocolo permite en un nombre de usuario */
+static bool is_name_character(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+/** ASCII imprimible sin el espacio (0x21 a 0x7E), lo que el protocolo permite en una clave */
+static bool is_password_character(char c) {
+    return c >= 0x21 && c <= 0x7E;
+}
+
+/** true si 'text' tiene entre 1 y 'max_length' caracteres y todos pasan la función 'is_allowed' */
+static bool is_valid_field(const char *text, size_t max_length, bool (*is_allowed)(char c)) {
+    size_t length = 0;
+    while (text[length] != '\0') {
+        if (length == max_length || !is_allowed(text[length])) {
+            return false;
+        }
+        length++;
+    }
+    return length > 0;
+}
+
+static bool is_valid_user_name(const char *name) {
+    return is_valid_field(name, USERS_MAX_NAME_LEN, is_name_character);
+}
+
+static bool is_valid_password(const char *password) {
+    return is_valid_field(password, USERS_MAX_PASS_LEN, is_password_character);
+}
+
+/** respuesta para cada resultado de users.c, los errores corresponden uno a uno con los códigos del protocolo */
+static const char *users_status_replies[] = {
+    [USERS_OK]        = "+OK\r\n",
+    [USERS_EXISTS]    = "-ERR EXISTS user already exists\r\n",
+    [USERS_NOT_FOUND] = "-ERR NOT_FOUND user not found\r\n",
+    [USERS_FULL]      = "-ERR FULL user limit reached\r\n",
+    [USERS_INVALID]   = "-ERR INVALID invalid user name or password\r\n",
+};
+
+static void reply_users_status(struct management_connection *connection, enum users_status status) {
+    output_append(connection, users_status_replies[status]);
+}
+
+static void command_adduser(struct management_connection *connection, const struct request *request) {
+    const char *name     = request->arguments[0];
+    const char *password = request->arguments[1];
+    // users.c acepta más caracteres que el protocolo, así que el nombre y la clave se validan acá
+    if (!is_valid_user_name(name) || !is_valid_password(password)) {
+        reply_users_status(connection, USERS_INVALID);
+        return;
+    }
+    reply_users_status(connection, users_add(name, password));
+}
+
+static void command_deluser(struct management_connection *connection, const struct request *request) {
+    // el nombre no se valida: un usuario cargado con -u puede tener caracteres que el protocolo no deja crear, y igual se tiene que poder borrar
+    reply_users_status(connection, users_remove(request->arguments[0]));
+}
+
+static void command_passwd(struct management_connection *connection, const struct request *request) {
+    const char *name     = request->arguments[0];
+    const char *password = request->arguments[1];
+    if (!is_valid_password(password)) {
+        reply_users_status(connection, USERS_INVALID);
+        return;
+    }
+    reply_users_status(connection, users_set_password(name, password));
+}
+
+static void command_config(struct management_connection *connection, const struct request *request) {
+    (void) request;
+    const struct server_config *config = config_get();
+    output_append(connection, "+OK\r\n");
+    output_append_format(connection, "io_buffer_size %zu\r\n", config->io_buffer_size);
+    output_append_format(connection, "dissectors %s\r\n", config->disectors_enabled ? "on" : "off");
+    output_append(connection, ".\r\n");
+}
+
+/** true si 'text' tiene entre 1 y 'max_digits' dígitos y nada más (sin signo ni espacios) */
+static bool is_number(const char *text, size_t max_digits) {
+    size_t length = 0;
+    while (text[length] != '\0') {
+        if (length == max_digits || text[length] < '0' || text[length] > '9') {
+            return false;
+        }
+        length++;
+    }
+    return length > 0;
+}
+
+static void set_buffer(struct management_connection *connection, const char *value) {
+    if (!is_number(value, MGMT_MAX_BUFFER_DIGITS)) {
+        reply_client_error(connection, "-ERR SYNTAX buffer size must be a number of up to 7 digits\r\n");
+        return;
+    }
+    // con 7 dígitos como mucho no hay overflow posible
+    const size_t size = strtoul(value, NULL, 10);
+    if (!config_set_io_buffer_size(size)) {
+        output_append_format(connection, "-ERR RANGE buffer size must be between %d and %d\r\n",
+                             CONFIG_MIN_IO_BUFFER_SIZE, CONFIG_MAX_IO_BUFFER_SIZE);
+        return;
+    }
+    output_append(connection, "+OK\r\n");
+}
+
+static void set_dissectors(struct management_connection *connection, const char *value) {
+    if (strcasecmp(value, "ON") == 0) {
+        config_set_disectors_enabled(true);
+    } else if (strcasecmp(value, "OFF") == 0) {
+        config_set_disectors_enabled(false);
+    } else {
+        reply_client_error(connection, "-ERR SYNTAX expected ON or OFF\r\n");
+        return;
+    }
+    output_append(connection, "+OK\r\n");
+}
+
+/** SET tiene dos argumentos: qué se cambia (BUFFER o DISSECTORS) y el valor nuevo */
+static void command_set(struct management_connection *connection, const struct request *request) {
+    const char *option = request->arguments[0];
+    const char *value  = request->arguments[1];
+    if (strcasecmp(option, "BUFFER") == 0) {
+        set_buffer(connection, value);
+    } else if (strcasecmp(option, "DISSECTORS") == 0) {
+        set_dissectors(connection, value);
+    } else {
+        reply_client_error(connection, "-ERR SYNTAX unknown SET option\r\n");
+    }
+}
+
 /** en qué estado de la sesión vale cada comando */
 enum command_state {
     ONLY_BEFORE_AUTH,
@@ -194,9 +404,15 @@ struct command {
 
 /** los comandos del protocolo */
 static const struct command commands[] = {
-    { "AUTH", 2, ONLY_BEFORE_AUTH, command_auth },
-    { "QUIT", 0, ANY_STATE,        command_quit },
-    // TODO: METRICS, USERS, ADDUSER, DELUSER, PASSWD, CONFIG, SET
+    { "AUTH",    2, ONLY_BEFORE_AUTH, command_auth    },
+    { "METRICS", 0, ONLY_AFTER_AUTH,  command_metrics },
+    { "USERS",   0, ONLY_AFTER_AUTH,  command_users   },
+    { "ADDUSER", 2, ONLY_AFTER_AUTH,  command_adduser },
+    { "DELUSER", 1, ONLY_AFTER_AUTH,  command_deluser },
+    { "PASSWD",  2, ONLY_AFTER_AUTH,  command_passwd  },
+    { "CONFIG",  0, ONLY_AFTER_AUTH,  command_config  },
+    { "SET",     2, ONLY_AFTER_AUTH,  command_set     },
+    { "QUIT",    0, ANY_STATE,        command_quit    },
 };
 
 /** busca el comando por nombre, sin distinguir mayúsculas. NULL si no existe */
@@ -235,9 +451,12 @@ static void process_request(struct management_connection *connection, char *line
         return;
     }
 
-    // pedido válido: se corta la racha de errores
-    connection->consecutive_errors = 0;
+    // SET todavía puede responder SYNTAX adentro. Si el comando no sumó un error, el pedido fue válido y se corta la racha
+    const unsigned errors_before = connection->consecutive_errors;
     command->run(connection, &request);
+    if (connection->consecutive_errors == errors_before) {
+        connection->consecutive_errors = 0;
+    }
 }
 
 /**

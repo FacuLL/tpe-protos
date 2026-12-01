@@ -1,8 +1,12 @@
 /**
  * socks5nio.c - atención de conexiones SOCKSv5.
  */
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,8 +25,25 @@
 /** máximo sin tráfico en COPY */
 #define SOCKS5_IDLE_TIMEOUT_S      300
 
+/**
+ * fds que no son de conexiones SOCKS: stdin/stdout/stderr, los dos sockets
+ * pasivos, el fd de reserva, el log, clientes de management y los fds
+ * temporales de getaddrinfo.
+ */
+#define SOCKS5_RESERVED_FDS        16
+
 /** conexiones vivas (lista doblemente enlazada), para los timeouts */
 static struct socks5_connection_data *connections = NULL;
+
+/**
+ * fd de reserva: si accept falla por falta de fds se cierra este para poder
+ * aceptar y rechazar la conexión pendiente.
+ */
+static int spare_fd = -1;
+
+/** tope de conexiones simultáneas (socksv5_init) y conexiones abiertas ahora */
+static size_t max_connections  = 0;
+static size_t open_connections = 0;
 
 static struct socks5_connection_data *socks_new(int client_fd);
 static void socks_destroy(struct socks5_connection_data *data);
@@ -171,6 +192,24 @@ socksv5_passive_accept(struct selector_key *key) {
 
     const int client = accept(key->fd, (struct sockaddr *) &client_addr, &client_addr_len);
     if (client == -1) {
+        if ((errno == EMFILE || errno == ENFILE) && spare_fd != -1) {
+            // sin fds la conexión queda en el backlog y pselect avisa de nuevo
+            // en cada vuelta (loop al 100% de CPU). Se libera el fd de reserva
+            // para aceptarla y cerrarla en el acto.
+            close(spare_fd);
+            const int rejected = accept(key->fd, NULL, NULL);
+            if (rejected != -1) {
+                close(rejected);
+            }
+            spare_fd = open("/dev/null", O_RDONLY);
+        }
+        return;
+    }
+    if (open_connections >= max_connections) {
+        // lleno: se acepta solo para sacarla del backlog (si no, pselect avisa
+        // en cada vuelta) y se cierra. Así toda conexión aceptada tiene
+        // garantizado su fd hacia el origen.
+        close(client);
         return;
     }
     if (selector_fd_set_nio(client) == -1) {
@@ -191,6 +230,24 @@ socksv5_passive_accept(struct selector_key *key) {
 fail:
     close(client);
     socks_destroy(data);
+}
+
+size_t
+socksv5_init(void) {
+    // fds que el proceso puede abrir; el selector (pselect) además no admite
+    // fds >= FD_SETSIZE, así que no sirve contar más allá de eso
+    size_t usable = FD_SETSIZE;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY
+        && rl.rlim_cur < usable) {
+        usable = (size_t) rl.rlim_cur;
+    }
+
+    // cada conexión usa dos fds: cliente y origen
+    max_connections = usable > SOCKS5_RESERVED_FDS ? (usable - SOCKS5_RESERVED_FDS) / 2 : 0;
+
+    spare_fd = open("/dev/null", O_RDONLY);
+    return max_connections;
 }
 
 void
@@ -217,7 +274,10 @@ socksv5_timeout_sweep(fd_selector s) {
 
 void
 socksv5_pool_destroy(void) {
-    // nada que liberar todavía (no hay pool)
+    if (spare_fd != -1) {
+        close(spare_fd);
+        spare_fd = -1;
+    }
 }
 
 static struct socks5_connection_data *
@@ -253,6 +313,7 @@ socks_new(const int client_fd) {
         connections->prev = data;
     }
     connections = data;
+    open_connections++;
 
     // balanceado con metrics_connection_closed en socks_destroy
     metrics_connection_opened();
@@ -279,6 +340,7 @@ socks_destroy(struct socks5_connection_data *data) {
     if (data->next != NULL) {
         data->next->prev = data->prev;
     }
+    open_connections--;
 
     if (data->origin_resolution != NULL) {
         freeaddrinfo(data->origin_resolution);

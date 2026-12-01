@@ -96,22 +96,42 @@ void request_read_close(const unsigned state, struct selector_key *key) {
     request_parser_close(&data->parser);
 }
 
-struct resolv_job_args {
-    fd_selector                    selector;
-    int                            client_fd;
-    struct socks5_connection_data *conn;
+/**
+ * trabajo de resolución. Es dueño de todo lo que usa el hilo, que nunca toca
+ * la conexión: la conexión puede destruirse mientras resuelve (timeout o
+ * apagado del servidor) y el hilo no se puede cancelar en medio de getaddrinfo.
+ */
+struct resolv_job {
+    fd_selector      selector;
+    int              client_fd;
+    char             fqdn[256];
+    char             port[6];       // "65535" + '\0'
+    struct addrinfo *res;
+    int              err;
+    /** la conexión se destruyó: el hilo libera el job al terminar */
+    bool             orphaned;
+    /** el hilo terminó y notificó: el job pasa a ser de la conexión */
+    bool             notified;
 };
+
+/**
+ * protege orphaned/notified. El hilo lo mantiene tomado mientras notifica, así
+ * la conexión (y el selector) no se destruyen en el medio.
+ */
+static pthread_mutex_t resolv_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void resolv_job_free(struct resolv_job *job) {
+    if (job->res != NULL) {
+        freeaddrinfo(job->res);
+    }
+    free(job);
+}
 
 static void *
 resolv_thread(void *arg) {
-    struct resolv_job_args *job = arg;
-    struct socks5_connection_data *s = job->conn;
-    struct request_st *d = &s->client.request;
+    struct resolv_job *job = arg;
 
     pthread_detach(pthread_self());
-
-    char port[6];
-    snprintf(port, sizeof(port), "%hu", ntohs(d->request.dest_port));
 
     const struct addrinfo hints = {
         .ai_family   = AF_UNSPEC,       // IPv4 e IPv6
@@ -119,37 +139,40 @@ resolv_thread(void *arg) {
         .ai_protocol = IPPROTO_TCP,
         .ai_flags    = AI_NUMERICSERV,
     };
-    s->origin_resolution = NULL;
-    const int err = getaddrinfo(d->request.dest_addr.fqdn, port, &hints, &s->origin_resolution);
-    if (err != 0) {
-        s->origin_resolution = NULL;
-        d->reply = (err == EAI_MEMORY || err == EAI_SYSTEM)
-                 ? SOCKS5_REPLY_GENERAL_FAILURE
-                 : SOCKS5_REPLY_HOST_UNREACHABLE;
+    job->err = getaddrinfo(job->fqdn, job->port, &hints, &job->res);
+    if (job->err != 0) {
+        job->res = NULL;
     }
 
-    // despierta al selector
+    pthread_mutex_lock(&resolv_mutex);
+    if (job->orphaned) {
+        pthread_mutex_unlock(&resolv_mutex);
+        resolv_job_free(job);
+        return NULL;
+    }
+    job->notified = true;
     selector_notify_block(job->selector, job->client_fd);
-    free(job);
+    pthread_mutex_unlock(&resolv_mutex);
+    // desde acá el job es de la conexión (request_resolv_done o
+    // request_resolv_abandon lo liberan)
     return NULL;
 }
 
 unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
 
     // mientras se resuelve no se lee ni se escribe al cliente
     selector_set_interest(key->s, s->client_fd, OP_NOOP);
 
-    // el hilo tiene un puntero a la conexión: que no se libere mientras corre.
-    // Se libera en request_resolv_done.
-    s->references++;
-
-    struct resolv_job_args *job = malloc(sizeof(*job));
+    struct resolv_job *job = calloc(1, sizeof(*job));
     bool started = false;
     if (job != NULL) {
         job->selector  = key->s;
         job->client_fd = s->client_fd;
-        job->conn      = s;
+        strcpy(job->fqdn, d->request.dest_addr.fqdn);   // el parser garantiza <= 255 + '\0'
+        snprintf(job->port, sizeof(job->port), "%hu", ntohs(d->request.dest_port));
+        s->resolv_job = job;
 
         // el hilo no debe recibir señales (SIGTERM, SIGALRM del selector): bloquearlas
         // mientras se crea, que las herede bloqueadas, y restaurar las de este hilo
@@ -163,8 +186,8 @@ unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
 
     if (!started) {
         free(job);
-        s->references--;   // no hay hilo
-        s->client.request.reply = SOCKS5_REPLY_GENERAL_FAILURE;
+        s->resolv_job = NULL;
+        d->reply = SOCKS5_REPLY_GENERAL_FAILURE;
         return REQUEST_WRITE;
     }
     return state;
@@ -172,14 +195,39 @@ unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
 
 unsigned request_resolv_done(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
+    struct resolv_job *job = s->resolv_job;
+    s->resolv_job = NULL;
 
-    s->references--; // el hilo ya terminó
-
-    if (s->origin_resolution == NULL) {
-        // client.request.reply ya tiene el motivo
+    // el hilo ya no toca el job (notified): se lee sin el mutex
+    if (job->err != 0) {
+        s->client.request.reply = (job->err == EAI_MEMORY || job->err == EAI_SYSTEM)
+                                ? SOCKS5_REPLY_GENERAL_FAILURE
+                                : SOCKS5_REPLY_HOST_UNREACHABLE;
+        resolv_job_free(job);
         return REQUEST_WRITE;
     }
+    s->origin_resolution = job->res;   // pasa a ser de la conexión
+    job->res = NULL;
+    resolv_job_free(job);
     return REQUEST_CONNECTING;
+}
+
+void request_resolv_abandon(struct socks5_connection_data *s) {
+    struct resolv_job *job = s->resolv_job;
+    if (job == NULL) {
+        return;
+    }
+    s->resolv_job = NULL;
+
+    pthread_mutex_lock(&resolv_mutex);
+    const bool notified = job->notified;
+    job->orphaned = true;
+    pthread_mutex_unlock(&resolv_mutex);
+
+    if (notified) {
+        // el hilo terminó -> job es propiedad de la conexion
+        resolv_job_free(job);
+    }
 }
 
 /**

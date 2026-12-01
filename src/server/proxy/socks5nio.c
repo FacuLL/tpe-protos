@@ -105,7 +105,13 @@ socksv5_write(struct selector_key *key) {
 
 static void
 socksv5_block(struct selector_key *key) {
-    const enum socks5_state st = stm_handler_block(&ATTACHMENT(key)->stm, key);
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    if (s->resolv_job == NULL) {
+        // notificación de una resolución abandonada cuyo fd se reusó para otra
+        // conexión: no es para esta (stm abortaría sin on_block_ready)
+        return;
+    }
+    const enum socks5_state st = stm_handler_block(&s->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
     }
@@ -214,6 +220,8 @@ socks_destroy(struct socks5_connection_data *data) {
         data->references--;
         return;
     }
+    request_resolv_abandon(data);   // si se destruye mientras resuelve (timeout, apagado)
+
     if (data->origin_resolution != NULL) {
         freeaddrinfo(data->origin_resolution);
     }

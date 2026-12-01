@@ -74,6 +74,9 @@ struct socks5_connection_data {
     /** resultado de getaddrinfo del destino; se libera al destruir la conexión */
     struct addrinfo *origin_resolution;
 
+    /** resolución en curso (solo en REQUEST_RESOLV); ver request_resolv_abandon */
+    struct resolv_job *resolv_job;
+
     /** usuario autenticado ("" si no hubo autenticación); sobrevive a la etapa auth */
     char username[SOCKS5_AUTH_MAX_LEN + 1];
 

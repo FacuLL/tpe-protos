@@ -11,8 +11,25 @@
  * socks5_connection.h.
  */
 
+#include <stddef.h>
+
+/**
+ * prepara la atención de conexiones. Calcula el tope de conexiones
+ * simultáneas a partir del límite de fds del proceso (RLIMIT_NOFILE, acotado
+ * por FD_SETSIZE): con el tope lleno, las conexiones nuevas se aceptan y se
+ * cierran. Devuelve ese tope.
+ */
+size_t socksv5_init(void);
+
 /** handler de lectura del socket pasivo SOCKS: acepta una conexión nueva */
 void socksv5_passive_accept(struct selector_key *key);
+
+/**
+ * cierra las conexiones inactivas: más de 30 s sin actividad durante el
+ * handshake, o más de 300 s sin tráfico en la copia. Se llama después de
+ * cada selector_select; hace a lo sumo una pasada por segundo.
+ */
+void socksv5_timeout_sweep(fd_selector s);
 
 /** libera los recursos globales (pool de conexiones) al terminar */
 void socksv5_pool_destroy(void);

@@ -580,7 +580,9 @@ finally:
 int
 selector_fd_set_nio(const int fd) {
     int ret = 0;
-    int flags = fcntl(fd, F_GETFD, 0);
+    // F_GETFL (flags de estado), no F_GETFD (flags del descriptor) como en la
+    // versión de la cátedra: si no, F_SETFL pisaba los demás flags de estado.
+    int flags = fcntl(fd, F_GETFL, 0);
     if(flags == -1) {
         ret = -1;
     } else {

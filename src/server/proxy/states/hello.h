@@ -20,12 +20,12 @@ struct hello_st {
 };
 
 /* HELLO_READ: lee y parsea la negociación de método */
-void     hello_read_init (const unsigned state, struct selector_key *key);
+unsigned hello_read_init(const unsigned state, struct selector_key *key);
 unsigned hello_read      (struct selector_key *key);
 void     hello_read_close(const unsigned state, struct selector_key *key);
 
 /* HELLO_WRITE: envía el método elegido */
-void     hello_write_init(const unsigned state, struct selector_key *key);
+unsigned hello_write_init(const unsigned state, struct selector_key *key);
 unsigned hello_write     (struct selector_key *key);
 
 #endif

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "buffer_io.h"
+#include "metrics.h"
 #include "socks5_connection.h"
 
 /** parsea lo que haya en from_client y, si el pedido está completo, decide qué hacer */
@@ -184,8 +185,6 @@ unsigned request_resolv_done(struct selector_key *key) {
 /**
  * crea un socket no bloqueante, inicia el connect() y lo registra en el
  * selector con OP_WRITE (avisa cuando el connect termina, bien o mal).
- *
- * @return 0 si el connect quedó en curso (o ya conectó), o el errno del fallo.
  */
 static int start_connect(struct selector_key *key, const struct sockaddr *addr, socklen_t len) {
     struct socks5_connection_data *s = ATTACHMENT(key);
@@ -216,7 +215,7 @@ fail:
     return err;
 }
 
-/** desregistra y cierra el origin_fd de un intento fallido */
+// Desregistra y cierra el origin_fd de un intento fallido
 static void close_origin(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     if (s->origin_fd != -1) {
@@ -226,23 +225,10 @@ static void close_origin(struct selector_key *key) {
     }
 }
 
-/**
- * inicia el connect al destino. Con dominio prueba las direcciones de
- * `origin_resolution' desde `orig.conn.current' hasta que una quede en curso;
- * con IPv4/IPv6 hay un único intento con `request.dest_addr'.
- *
- * @param last_error errno a devolver si no queda ninguna dirección por probar
- * @return 0 si hay un connect en curso (origin_fd registrado con OP_WRITE), o
- *         el errno del último intento si fallaron todos en el acto.
- */
 static int try_connect(struct selector_key *key, int last_error) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     struct request_st *d = &s->client.request;
     int err = last_error;
-
-    // TODO: rechazar con SOCKS5_REPLY_CONNECTION_NOT_ALLOWED si el destino es
-    //       la dirección de management (o el propio proxy). Hace falta que
-    //       config exponga esas direcciones.
 
     if (s->origin_resolution == NULL) {
         struct sockaddr_storage addr;
@@ -302,9 +288,7 @@ unsigned request_connecting(struct selector_key *key) {
     }
 
     if (err == 0) {
-        // SO_ERROR == 0 también si el connect sigue en curso (un aviso de
-        // escritura espurio, p. ej. si el fd se reusó en la misma iteración del
-        // selector): confirmar que haya un peer.
+        // SO_ERROR == 0 también si el connect sigue en curso
         struct sockaddr_storage peer;
         socklen_t peer_len = sizeof(peer);
         if (getpeername(s->origin_fd, (struct sockaddr *) &peer, &peer_len) == -1) {
@@ -318,7 +302,7 @@ unsigned request_connecting(struct selector_key *key) {
         }
     }
 
-    // falló este intento: probar la siguiente dirección, si hay
+    // falló este intento, probar la siguiente dirección, si hay
     close_origin(key);
     if (s->origin_resolution != NULL) {
         s->orig.conn.current = s->orig.conn.current->ai_next;
@@ -326,7 +310,7 @@ unsigned request_connecting(struct selector_key *key) {
     if (s->origin_resolution != NULL && s->orig.conn.current != NULL) {
         err = try_connect(key, err);
         if (err == 0) {
-            return REQUEST_CONNECTING;   // mismo estado: on_arrival no se vuelve a llamar
+            return REQUEST_CONNECTING;   // mismo estado, on_arrival no se vuelve a llamar
         }
     }
     d->reply = errno_to_socks5_reply(err);
@@ -335,6 +319,20 @@ unsigned request_connecting(struct selector_key *key) {
 
 unsigned request_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
+
+    // dirección local del socket hacia el origen.
+    struct sockaddr_storage bnd;
+    socklen_t bnd_len = sizeof(bnd);
+    const struct sockaddr *bnd_addr = NULL;
+    if (d->reply == SOCKS5_REPLY_SUCCEEDED
+        && getsockname(s->origin_fd, (struct sockaddr *) &bnd, &bnd_len) == 0) {
+        bnd_addr = (struct sockaddr *) &bnd;
+    }
+
+    if (request_marshall(&s->to_client, d->reply, bnd_addr) == -1) {
+        return ERROR;
+    }
 
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
     if (s->origin_fd != -1) {
@@ -344,7 +342,20 @@ unsigned request_write_init(const unsigned state, struct selector_key *key) {
 }
 
 unsigned request_write(struct selector_key *key) {
-    (void) key;
-    // TODO: enviar el reply; metrics_request_replied(reply); log_access(...)
-    return ERROR;
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    const enum socks5_reply reply = s->client.request.reply;
+
+    if (buffer_send(key->fd, &s->to_client, NULL) == IO_ERROR) {
+        return ERROR;
+    }
+    if (buffer_can_read(&s->to_client)) {
+        // faltan bytes por enviar
+        return REQUEST_WRITE;
+    }
+
+    metrics_request_replied(reply);
+    // TODO: log_access(...) cuando exista el logger
+
+    // ante un fallo, el servidor cierra la conexión después de responder (RFC 1928)
+    return reply == SOCKS5_REPLY_SUCCEEDED ? COPY : ERROR;
 }

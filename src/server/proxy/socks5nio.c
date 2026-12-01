@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "metrics.h"
 #include "stm.h"
 
 #include "socks5_connection.h"
@@ -198,6 +199,8 @@ socks_new(const int client_fd) {
     data->stm.max_state = N(socks5_states) - 1;
     stm_init(&data->stm);
 
+    // balanceado con metrics_connection_closed en socks_destroy
+    metrics_connection_opened();
     return data;
 }
 
@@ -217,4 +220,5 @@ socks_destroy(struct socks5_connection_data *data) {
     free(data->from_client.data);
     free(data->to_client.data);
     free(data);
+    metrics_connection_closed();
 }

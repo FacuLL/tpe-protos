@@ -77,6 +77,10 @@ void auth_read_close(const unsigned state, struct selector_key *key) {
 unsigned auth_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
+    // to_client está vacío al entrar: solo falla si el buffer es más chico que 2 bytes
+    if (auth_marshall(&s->to_client, s->client.auth.status) == -1) {
+        return ERROR;
+    }
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
     return state;
 }

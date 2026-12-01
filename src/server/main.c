@@ -128,6 +128,7 @@ main(const int argc, char **argv) {
             goto finally;
         }
     }
+    mgmt_init(&args);
 
     // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
     // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.

@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -17,15 +18,35 @@
 #define MGMT_OUTPUT_SIZE  4096
 /** el Greeting del protocolo */
 #define MGMT_GREETING     "+OK BOBI-P 1\r\n"
+/** el comando que más argumentos lleva tiene 2 (AUTH, ADDUSER, PASSWD, SET) */
+#define MGMT_MAX_ARGUMENTS           2
+/** AUTH fallidos en una sesión antes de cerrarla */
+#define MGMT_MAX_AUTH_FAILURES       3
+/** errores seguidos del cliente (SYNTAX, UNKNOWN, TOOLONG, STATE) antes de cerrar */
+#define MGMT_MAX_CONSECUTIVE_ERRORS  5
 
 /** estado de una conexión de administrador */
 struct management_connection {
-    buffer  input;
-    buffer  output;
-    bool    discarding_long_line;           /** llegó una línea de más de MGMT_LINE_MAX: se descarta todo hasta el próximo \n */
-    uint8_t input_bytes[MGMT_LINE_MAX];
-    uint8_t output_bytes[MGMT_OUTPUT_SIZE];
+    buffer   input;
+    buffer   output;
+    bool     discarding_long_line;          /** llegó una línea de más de MGMT_LINE_MAX: se descarta todo hasta el próximo \n */
+    bool     authenticated;                 /** ya mandó un AUTH correcto */
+    unsigned failed_auth_attempts;          /** AUTH fallidos en esta sesión */
+    unsigned consecutive_errors;            /** errores seguidos del cliente, un pedido válido vuelve a 0 */
+    bool     close_after_reply;             /** cerrar apenas se termine de mandar la respuesta (QUIT o límite alcanzado) */
+    uint8_t  input_bytes[MGMT_LINE_MAX];
+    uint8_t  output_bytes[MGMT_OUTPUT_SIZE];
 };
+
+/** un pedido separado en palabras. Los punteros apuntan adentro de la línea */
+struct request {
+    char   *command;
+    char   *arguments[MGMT_MAX_ARGUMENTS];
+    size_t  argument_count;
+};
+
+/** administradores que llegaron con -a. Los carga mgmt_init */
+static const struct users *admins = NULL;
 
 static void mgmt_read (struct selector_key *key);
 static void mgmt_write(struct selector_key *key);
@@ -53,6 +74,15 @@ static bool output_append(struct management_connection *connection, const char *
     memcpy(destination, s, len);
     buffer_write_adv(&connection->output, len);
     return true;
+}
+
+/** responde un error de los que cuentan para cortar la sesión por errores seguidos */
+static void reply_client_error(struct management_connection *connection, const char *reply) {
+    output_append(connection, reply);
+    connection->consecutive_errors++;
+    if (connection->consecutive_errors >= MGMT_MAX_CONSECUTIVE_ERRORS) {
+        connection->close_after_reply = true;
+    }
 }
 
 /** desregistra el fd. El selector llama a mgmt_close, que libera todo */
@@ -85,10 +115,129 @@ static void take_line(buffer *input, size_t length, char *line) {
     buffer_read_adv(input, length);
 }
 
+/**
+ * separa la línea en comando y argumentos, cambiando cada espacio por un '\0'.
+ * Da false si sobran argumentos o si queda una palabra vacía (dos espacios seguidos, o un espacio al principio o al final)
+ */
+static bool split_request(char *line, struct request *request) {
+    request->command = line;
+    request->argument_count = 0;
+
+    char *space = strchr(line, ' ');
+    while (space != NULL) {
+        if (request->argument_count == MGMT_MAX_ARGUMENTS) {
+            return false;
+        }
+        *space = '\0';
+        char *word = space + 1;
+        request->arguments[request->argument_count] = word;
+        request->argument_count++;
+        space = strchr(word, ' ');
+    }
+
+    if (request->command[0] == '\0') {
+        return false;
+    }
+    for (size_t i = 0; i < request->argument_count; i++) {
+        if (request->arguments[i][0] == '\0') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** true si el nombre y la clave son los de algún administrador de -a */
+static bool is_admin(const char *name, const char *password) {
+    if (admins == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < MAX_ADMINS && admins[i].name != NULL; i++) {
+        if (strcmp(admins[i].name, name) == 0 && strcmp(admins[i].pass, password) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void command_auth(struct management_connection *connection, const struct request *request) {
+    if (is_admin(request->arguments[0], request->arguments[1])) {
+        connection->authenticated = true;
+        output_append(connection, "+OK\r\n");
+        return;
+    }
+    connection->failed_auth_attempts++;
+    output_append(connection, "-ERR AUTH invalid credentials\r\n");
+    if (connection->failed_auth_attempts >= MGMT_MAX_AUTH_FAILURES) {
+        connection->close_after_reply = true;
+    }
+}
+
+static void command_quit(struct management_connection *connection, const struct request *request) {
+    (void) request; // "usa" el parámetro para evitar el warning de variable sin usar (QUIT no tiene argumentos pero la firma lo pide, mejor esto que un falso warning)
+    output_append(connection, "+OK\r\n");
+    connection->close_after_reply = true;
+}
+
+/** en qué estado de la sesión vale cada comando */
+enum command_state {
+    ONLY_BEFORE_AUTH,
+    ONLY_AFTER_AUTH,
+    ANY_STATE,
+};
+
+struct command {
+    const char         *name;
+    size_t              argument_count;
+    enum command_state  valid_in;
+    void (*run)(struct management_connection *connection, const struct request *request);
+};
+
+/** los comandos del protocolo */
+static const struct command commands[] = {
+    { "AUTH", 2, ONLY_BEFORE_AUTH, command_auth },
+    { "QUIT", 0, ANY_STATE,        command_quit },
+    // TODO: METRICS, USERS, ADDUSER, DELUSER, PASSWD, CONFIG, SET
+};
+
+/** busca el comando por nombre, sin distinguir mayúsculas. NULL si no existe */
+static const struct command *find_command(const char *name) {
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        if (strcasecmp(commands[i].name, name) == 0) {
+            return &commands[i];
+        }
+    }
+    return NULL;
+}
+
 /** arma la respuesta a un pedido en el buffer de salida */
-static void process_request(struct management_connection *connection, const char *line) {
-    (void) line; // TODO: separar comando y argumentos
-    output_append(connection, "-ERR UNKNOWN\r\n");
+static void process_request(struct management_connection *connection, char *line) {
+    struct request request;
+    if (!split_request(line, &request)) {
+        reply_client_error(connection, "-ERR SYNTAX malformed request\r\n");
+        return;
+    }
+
+    const struct command *command = find_command(request.command);
+    if (command == NULL) {
+        reply_client_error(connection, "-ERR UNKNOWN unknown command\r\n");
+        return;
+    }
+    if (command->valid_in == ONLY_AFTER_AUTH && !connection->authenticated) {
+        reply_client_error(connection, "-ERR STATE authentication required\r\n");
+        return;
+    }
+    if (command->valid_in == ONLY_BEFORE_AUTH && connection->authenticated) {
+        reply_client_error(connection, "-ERR STATE already authenticated\r\n");
+        return;
+    }
+    if (request.argument_count != command->argument_count) {
+        reply_client_error(connection, "-ERR SYNTAX wrong number of arguments\r\n");
+        return;
+    }
+
+    // pedido válido: se corta la racha de errores
+    connection->consecutive_errors = 0;
+    command->run(connection, &request);
 }
 
 /**
@@ -129,11 +278,15 @@ static void serve_next_request(struct selector_key *key) {
         // el buffer se llenó y no apareció el \n: el pedido pasa el tope
         buffer_reset(&connection->input);
         connection->discarding_long_line = true;
-        output_append(connection, "-ERR TOOLONG\r\n");
+        reply_client_error(connection, "-ERR TOOLONG request exceeds 1024 bytes\r\n");
         selector_set_interest_key(key, OP_WRITE);
         return;
     }
     selector_set_interest_key(key, OP_READ);
+}
+
+void mgmt_init(const struct socks5args *args) {
+    admins = args->admins;
 }
 
 void mgmt_passive_accept(struct selector_key *key) {
@@ -179,6 +332,10 @@ static void mgmt_write(struct selector_key *key) {
     buffer_read_adv(&connection->output, sent);
 
     if (!buffer_can_read(&connection->output)) {
+        if (connection->close_after_reply) {
+            end_connection(key); // QUIT o se alcanzó un límite de errores, termina la conexión
+            return;
+        }
         // se envió toda la respuesta, sigue con el próximo pedido
         serve_next_request(key);
     }

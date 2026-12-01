@@ -2,14 +2,14 @@
 
 #include "socks5_connection.h"
 
-void hello_read_init(const unsigned state, struct selector_key *key) {
-    (void) state;
+unsigned hello_read_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
     struct hello_st * data = &s->client.hello;
     hello_parser_init(&data->parser);
 
     selector_set_interest(key->s, s->client_fd, OP_READ);
+    return state;
 }
 
 unsigned hello_read(struct selector_key *key) {
@@ -25,11 +25,11 @@ void hello_read_close(const unsigned state, struct selector_key *key) {
     hello_parser_close(&data->parser);
 }
 
-void hello_write_init(const unsigned state, struct selector_key *key) {
-    (void) state;
+unsigned hello_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
+    return state;
 }
 
 unsigned hello_write(struct selector_key *key) {

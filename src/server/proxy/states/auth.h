@@ -20,12 +20,12 @@ struct auth_st {
 };
 
 /* AUTH_USERPASS_READ: lee y parsea usuario/contraseña, y los valida */
-void     auth_read_init (const unsigned state, struct selector_key *key);
+unsigned auth_read_init(const unsigned state, struct selector_key *key);
 unsigned auth_read      (struct selector_key *key);
 void     auth_read_close(const unsigned state, struct selector_key *key);
 
 /* AUTH_USERPASS_WRITE: envía el resultado de la autenticación */
-void     auth_write_init(const unsigned state, struct selector_key *key);
+unsigned auth_write_init(const unsigned state, struct selector_key *key);
 unsigned auth_write     (struct selector_key *key);
 
 #endif

@@ -26,7 +26,7 @@ struct copy {
     struct copy *other;
 };
 
-void     copy_init (const unsigned state, struct selector_key *key);
+unsigned copy_init(const unsigned state, struct selector_key *key);
 unsigned copy_read (struct selector_key *key);
 unsigned copy_write(struct selector_key *key);
 

@@ -2,11 +2,11 @@
 
 #include "socks5_connection.h"
 
-void copy_init(const unsigned state, struct selector_key *key) {
-    (void) state;
+unsigned copy_init(const unsigned state, struct selector_key *key) {
     (void) key;
     // TODO: armar client.copy y orig.copy (buffers cruzados, `other' apuntando
     //       al otro lado, duplex = OP_READ | OP_WRITE) y calcular intereses
+    return state;
 }
 
 unsigned copy_read(struct selector_key *key) {

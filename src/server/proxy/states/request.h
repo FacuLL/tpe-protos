@@ -33,20 +33,20 @@ struct connecting {
 };
 
 /* REQUEST_READ: lee y parsea el pedido */
-void     request_read_init (const unsigned state, struct selector_key *key);
+unsigned request_read_init(const unsigned state, struct selector_key *key);
 unsigned request_read      (struct selector_key *key);
 void     request_read_close(const unsigned state, struct selector_key *key);
 
 /* REQUEST_RESOLV: resolución de nombres en otro hilo (getaddrinfo) */
-void     request_resolv_init(const unsigned state, struct selector_key *key);
+unsigned request_resolv_init(const unsigned state, struct selector_key *key);
 unsigned request_resolv_done(struct selector_key *key);
 
 /* REQUEST_CONNECTING: connect no bloqueante, probando cada dirección */
-void     request_connecting_init(const unsigned state, struct selector_key *key);
+unsigned request_connecting_init(const unsigned state, struct selector_key *key);
 unsigned request_connecting     (struct selector_key *key);
 
 /* REQUEST_WRITE: envía la respuesta al pedido */
-void     request_write_init(const unsigned state, struct selector_key *key);
+unsigned request_write_init(const unsigned state, struct selector_key *key);
 unsigned request_write     (struct selector_key *key);
 
 #endif

@@ -2,14 +2,14 @@
 
 #include "socks5_connection.h"
 
-void auth_read_init(const unsigned state, struct selector_key *key) {
-    (void) state;
+unsigned auth_read_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
     struct auth_st * data = &s->client.auth;
     auth_parser_init(&data->parser);
 
     selector_set_interest(key->s, s->client_fd, OP_READ);
+    return state;
 }
 
 unsigned auth_read(struct selector_key *key) {
@@ -27,11 +27,11 @@ void auth_read_close(const unsigned state, struct selector_key *key) {
     auth_parser_close(&data->parser);
 }
 
-void auth_write_init(const unsigned state, struct selector_key *key) {
-    (void) state;
+unsigned auth_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
+    return state;
 }
 
 unsigned auth_write(struct selector_key *key) {

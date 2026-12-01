@@ -1,6 +1,57 @@
 #include "request.h"
 
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "buffer_io.h"
 #include "socks5_connection.h"
+
+/** parsea lo que haya en from_client y, si el pedido está completo, decide qué hacer */
+static unsigned request_process(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
+
+    bool errored = false;
+    const enum request_state st = request_consume(&s->from_client, &d->parser, &errored);
+    if (!request_is_done(st, NULL)) {
+        // faltan bytes
+        return REQUEST_READ;
+    }
+    if (errored) {
+        if (st == REQUEST_ERROR_UNSUPPORTED_ATYP) {
+            // el pedido es SOCKS válido pero no sabemos leer la dirección: se avisa y se cierra
+            d->reply = SOCKS5_REPLY_ADDRESS_TYPE_NOT_SUPPORTED;
+            return REQUEST_WRITE;
+        }
+        // versión inválida o largo inválido: no hay nada coherente que responder
+        return ERROR;
+    }
+
+    if (d->request.cmd != SOCKS5_CMD_CONNECT) {
+        d->reply = SOCKS5_REPLY_COMMAND_NOT_SUPPORTED;
+        return REQUEST_WRITE;
+    }
+
+    switch (d->request.dest_atyp) {
+        case SOCKS5_ATYP_DOMAINNAME:
+            return REQUEST_RESOLV;
+        case SOCKS5_ATYP_IPV4:
+        case SOCKS5_ATYP_IPV6:
+            // no hace falta resolver, es una ip
+            return REQUEST_CONNECTING;
+        default:
+            // el parser no debería terminar sin error con otro ATYP
+            d->reply = SOCKS5_REPLY_ADDRESS_TYPE_NOT_SUPPORTED;
+            return REQUEST_WRITE;
+    }
+}
 
 unsigned request_read_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
@@ -8,16 +59,32 @@ unsigned request_read_init(const unsigned state, struct selector_key *key) {
     struct request_st * data = &s->client.request;
     data->parser.request = &data->request;
     request_parser_init(&data->parser);
+    // Respuesta default
+    data->reply = SOCKS5_REPLY_GENERAL_FAILURE;
 
     selector_set_interest(key->s, s->client_fd, OP_READ);
+
+    if (buffer_can_read(&s->from_client)) {
+        // pipelining: el pedido llegó junto con el auth (o el hello) y ya está
+        // en el buffer. Sin esto no llega ningún OP_READ que lo procese.
+        return request_process(key);
+    }
     return state;
 }
 
 unsigned request_read(struct selector_key *key) {
-    (void) key;
-    // TODO: consumir; según ATYP ir a REQUEST_RESOLV (FQDN) o REQUEST_CONNECTING (IP).
-    //       Rechazar CONNECT a la dirección de management (REP 0x02).
-    return ERROR;
+    struct socks5_connection_data *s = ATTACHMENT(key);
+
+    switch (buffer_recv(key->fd, &s->from_client, NULL)) {
+        case IO_OK:
+            break;
+        case IO_AGAIN:
+            return REQUEST_READ;
+        default:
+            // IO_EOF (el cliente cerró a mitad del handshake), IO_FULL o IO_ERROR
+            return ERROR;
+    }
+    return request_process(key);
 }
 
 void request_read_close(const unsigned state, struct selector_key *key) {
@@ -28,29 +95,242 @@ void request_read_close(const unsigned state, struct selector_key *key) {
     request_parser_close(&data->parser);
 }
 
+struct resolv_job_args {
+    fd_selector                    selector;
+    int                            client_fd;
+    struct socks5_connection_data *conn;
+};
+
+static void *
+resolv_thread(void *arg) {
+    struct resolv_job_args *job = arg;
+    struct socks5_connection_data *s = job->conn;
+    struct request_st *d = &s->client.request;
+
+    pthread_detach(pthread_self());
+
+    char port[6];
+    snprintf(port, sizeof(port), "%hu", ntohs(d->request.dest_port));
+
+    const struct addrinfo hints = {
+        .ai_family   = AF_UNSPEC,       // IPv4 e IPv6
+        .ai_socktype = SOCK_STREAM,
+        .ai_protocol = IPPROTO_TCP,
+        .ai_flags    = AI_NUMERICSERV,
+    };
+    s->origin_resolution = NULL;
+    const int err = getaddrinfo(d->request.dest_addr.fqdn, port, &hints, &s->origin_resolution);
+    if (err != 0) {
+        s->origin_resolution = NULL;
+        d->reply = (err == EAI_MEMORY || err == EAI_SYSTEM)
+                 ? SOCKS5_REPLY_GENERAL_FAILURE
+                 : SOCKS5_REPLY_HOST_UNREACHABLE;
+    }
+
+    // despierta al selector
+    selector_notify_block(job->selector, job->client_fd);
+    free(job);
+    return NULL;
+}
+
 unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
-    (void) key;
-    // TODO: client_fd en OP_NOOP y lanzar el hilo de getaddrinfo
-    //       (al terminar: selector_notify_block)
+    struct socks5_connection_data *s = ATTACHMENT(key);
+
+    // mientras se resuelve no se lee ni se escribe al cliente
+    selector_set_interest(key->s, s->client_fd, OP_NOOP);
+
+    // el hilo tiene un puntero a la conexión: que no se libere mientras corre.
+    // Se libera en request_resolv_done.
+    s->references++;
+
+    struct resolv_job_args *job = malloc(sizeof(*job));
+    bool started = false;
+    if (job != NULL) {
+        job->selector  = key->s;
+        job->client_fd = s->client_fd;
+        job->conn      = s;
+
+        // el hilo no debe recibir señales (SIGTERM, SIGALRM del selector): bloquearlas
+        // mientras se crea, que las herede bloqueadas, y restaurar las de este hilo
+        sigset_t all, old;
+        sigfillset(&all);
+        pthread_sigmask(SIG_BLOCK, &all, &old);
+        pthread_t tid;
+        started = pthread_create(&tid, NULL, resolv_thread, job) == 0;
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+    }
+
+    if (!started) {
+        free(job);
+        s->references--;   // no hay hilo
+        s->client.request.reply = SOCKS5_REPLY_GENERAL_FAILURE;
+        return REQUEST_WRITE;
+    }
     return state;
 }
 
 unsigned request_resolv_done(struct selector_key *key) {
-    (void) key;
-    return ERROR; // TODO
+    struct socks5_connection_data *s = ATTACHMENT(key);
+
+    s->references--; // el hilo ya terminó
+
+    if (s->origin_resolution == NULL) {
+        // client.request.reply ya tiene el motivo
+        return REQUEST_WRITE;
+    }
+    return REQUEST_CONNECTING;
+}
+
+/**
+ * crea un socket no bloqueante, inicia el connect() y lo registra en el
+ * selector con OP_WRITE (avisa cuando el connect termina, bien o mal).
+ *
+ * @return 0 si el connect quedó en curso (o ya conectó), o el errno del fallo.
+ */
+static int start_connect(struct selector_key *key, const struct sockaddr *addr, socklen_t len) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+
+    const int fd = socket(addr->sa_family, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == -1) {
+        return errno;
+    }
+    int err;
+    if (selector_fd_set_nio(fd) == -1) {
+        err = errno;
+        goto fail;
+    }
+    if (connect(fd, addr, len) == -1 && errno != EINPROGRESS) {
+        err = errno;
+        goto fail;
+    }
+    if (selector_register(key->s, fd, &socks5_handler, OP_WRITE, s) != SELECTOR_SUCCESS) {
+        err = ENOMEM;   // sin lugar en el selector: no es culpa del destino
+        goto fail;
+    }
+    s->origin_fd = fd;
+    s->references++;   // se libera al desregistrar origin_fd (socksv5_close)
+    return 0;
+
+fail:
+    close(fd);
+    return err;
+}
+
+/** desregistra y cierra el origin_fd de un intento fallido */
+static void close_origin(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    if (s->origin_fd != -1) {
+        selector_unregister_fd(key->s, s->origin_fd);   // references-- vía socksv5_close
+        close(s->origin_fd);
+        s->origin_fd = -1;
+    }
+}
+
+/**
+ * inicia el connect al destino. Con dominio prueba las direcciones de
+ * `origin_resolution' desde `orig.conn.current' hasta que una quede en curso;
+ * con IPv4/IPv6 hay un único intento con `request.dest_addr'.
+ *
+ * @param last_error errno a devolver si no queda ninguna dirección por probar
+ * @return 0 si hay un connect en curso (origin_fd registrado con OP_WRITE), o
+ *         el errno del último intento si fallaron todos en el acto.
+ */
+static int try_connect(struct selector_key *key, int last_error) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
+    int err = last_error;
+
+    // TODO: rechazar con SOCKS5_REPLY_CONNECTION_NOT_ALLOWED si el destino es
+    //       la dirección de management (o el propio proxy). Hace falta que
+    //       config exponga esas direcciones.
+
+    if (s->origin_resolution == NULL) {
+        struct sockaddr_storage addr;
+        socklen_t len;
+        memset(&addr, 0, sizeof(addr));
+        if (d->request.dest_atyp == SOCKS5_ATYP_IPV4) {
+            struct sockaddr_in *in = (struct sockaddr_in *) &addr;
+            *in            = d->request.dest_addr.ipv4;
+            in->sin_family = AF_INET;
+            in->sin_port   = d->request.dest_port;
+            len = sizeof(*in);
+        } else {
+            struct sockaddr_in6 *in6 = (struct sockaddr_in6 *) &addr;
+            *in6             = d->request.dest_addr.ipv6;
+            in6->sin6_family = AF_INET6;
+            in6->sin6_port   = d->request.dest_port;
+            len = sizeof(*in6);
+        }
+        return start_connect(key, (struct sockaddr *) &addr, len);
+    }
+
+    for (; s->orig.conn.current != NULL; s->orig.conn.current = s->orig.conn.current->ai_next) {
+        const struct addrinfo *ai = s->orig.conn.current;
+        err = start_connect(key, ai->ai_addr, ai->ai_addrlen);
+        if (err == 0) {
+            return 0;
+        }
+    }
+    return err;
 }
 
 unsigned request_connecting_init(const unsigned state, struct selector_key *key) {
-    (void) key;
-    // TODO: crear origin_fd no bloqueante, connect(), registrarlo en el
-    //       selector con OP_WRITE y references++
-    return state;
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
+
+    // del cliente no se lee nada hasta tener respuesta
+    selector_set_interest(key->s, s->client_fd, OP_NOOP);
+
+    s->orig.conn.current = s->origin_resolution;   // NULL si el destino es una IP
+    const int err = try_connect(key, EHOSTUNREACH);
+    if (err != 0) {
+        // fallaron todos en el acto: no hay connect en curso que esperar
+        d->reply = errno_to_socks5_reply(err);
+        return REQUEST_WRITE;
+    }
+    return state;   // origin_fd avisa con OP_WRITE cuando termine el connect
 }
 
 unsigned request_connecting(struct selector_key *key) {
-    (void) key;
-    // TODO: getsockopt(SO_ERROR); si falló, probar la siguiente dirección
-    return ERROR;
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    struct request_st *d = &s->client.request;
+
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (getsockopt(s->origin_fd, SOL_SOCKET, SO_ERROR, &err, &len) == -1) {
+        err = errno;
+    }
+
+    if (err == 0) {
+        // SO_ERROR == 0 también si el connect sigue en curso (un aviso de
+        // escritura espurio, p. ej. si el fd se reusó en la misma iteración del
+        // selector): confirmar que haya un peer.
+        struct sockaddr_storage peer;
+        socklen_t peer_len = sizeof(peer);
+        if (getpeername(s->origin_fd, (struct sockaddr *) &peer, &peer_len) == -1) {
+            if (errno == ENOTCONN) {
+                return REQUEST_CONNECTING;
+            }
+            err = errno;
+        } else {
+            d->reply = SOCKS5_REPLY_SUCCEEDED;
+            return REQUEST_WRITE;
+        }
+    }
+
+    // falló este intento: probar la siguiente dirección, si hay
+    close_origin(key);
+    if (s->origin_resolution != NULL) {
+        s->orig.conn.current = s->orig.conn.current->ai_next;
+    }
+    if (s->origin_resolution != NULL && s->orig.conn.current != NULL) {
+        err = try_connect(key, err);
+        if (err == 0) {
+            return REQUEST_CONNECTING;   // mismo estado: on_arrival no se vuelve a llamar
+        }
+    }
+    d->reply = errno_to_socks5_reply(err);
+    return REQUEST_WRITE;
 }
 
 unsigned request_write_init(const unsigned state, struct selector_key *key) {

@@ -17,7 +17,6 @@
 static struct socks5_connection_data *socks_new(int client_fd);
 static void socks_destroy(struct socks5_connection_data *data);
 
-/** deben estar en el mismo orden que enum socks5_state (stm_init lo verifica) */
 static const struct state_definition socks5_states[] = {
     {
         .state          = HELLO_READ,
@@ -72,9 +71,7 @@ static const struct state_definition socks5_states[] = {
     { .state = ERROR },
 };
 
-////////////////////////////////////////////////////////////////////////////////
-// Handlers del selector para client_fd y origin_fd: delegan en la máquina de
-// estados y cierran la conexión al llegar a un estado terminal.
+// Handlers del selector
 
 static void socksv5_read (struct selector_key *key);
 static void socksv5_write(struct selector_key *key);
@@ -82,7 +79,7 @@ static void socksv5_block(struct selector_key *key);
 static void socksv5_close(struct selector_key *key);
 static void socksv5_done (struct selector_key *key);
 
-static const struct fd_handler socks5_handler = {
+const struct fd_handler socks5_handler = {
     .handle_read  = socksv5_read,
     .handle_write = socksv5_write,
     .handle_block = socksv5_block,

@@ -101,4 +101,10 @@ struct socks5_connection_data {
 
 #define ATTACHMENT(key) ((struct socks5_connection_data *)(key)->data)
 
+/**
+ * handler del selector para los fds de una conexión SOCKSv5 (cliente y origen).
+ * Definido en socks5nio.c; los estados lo usan para registrar origin_fd.
+ */
+extern const struct fd_handler socks5_handler;
+
 #endif

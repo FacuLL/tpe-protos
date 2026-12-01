@@ -22,6 +22,7 @@
 struct management_connection {
     buffer  input;
     buffer  output;
+    bool    discarding_long_line;           /** llegó una línea de más de MGMT_LINE_MAX: se descarta todo hasta el próximo \n */
     uint8_t input_bytes[MGMT_LINE_MAX];
     uint8_t output_bytes[MGMT_OUTPUT_SIZE];
 };
@@ -57,6 +58,82 @@ static bool output_append(struct management_connection *connection, const char *
 /** desregistra el fd. El selector llama a mgmt_close, que libera todo */
 static void end_connection(struct selector_key *key) {
     selector_unregister_fd(key->s, key->fd);
+}
+
+/** cuántos bytes hay desde read hasta el primer \n inclusive, o 0 si todavía no llegó */
+static size_t line_length(buffer *input) {
+    size_t pending;
+    uint8_t *start = buffer_read_ptr(input, &pending);
+    for (size_t i = 0; i < pending; i++) {
+        if (start[i] == '\n') {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+/** saca la línea del buffer de entrada y la copia a 'line' como string sin el \n (y sin el \r de antes si está) */
+static void take_line(buffer *input, size_t length, char *line) {
+    size_t pending;
+    uint8_t *start = buffer_read_ptr(input, &pending);
+    size_t text_length = length - 1;
+    if (text_length > 0 && start[text_length - 1] == '\r') {
+        text_length--;
+    }
+    memcpy(line, start, text_length);
+    line[text_length] = '\0';
+    buffer_read_adv(input, length);
+}
+
+/** arma la respuesta a un pedido en el buffer de salida */
+static void process_request(struct management_connection *connection, const char *line) {
+    (void) line; // TODO: separar comando y argumentos
+    output_append(connection, "-ERR UNKNOWN\r\n");
+}
+
+/**
+ * atiende el próximo pedido completo que haya en el buffer de entrada.
+ * - Si hay uno, deja la respuesta en el buffer de salida y pasa a OP_WRITE.
+ * - Si no, pasa a OP_READ a esperar más bytes.
+ * 
+ * La llaman mgmt_read cuando llegan bytes y mgmt_write cuando termina de mandar
+ * una respuesta, porque puede haber otro pedido esperando que ya se leyó
+ */
+static void serve_next_request(struct selector_key *key) {
+    struct management_connection *connection = connection_of(key);
+
+    if (connection->discarding_long_line) {
+        size_t rest_of_long_line = line_length(&connection->input);
+        if (rest_of_long_line == 0) {
+            // todavía no terminó la línea larga (sigue sin aparecer el \n), se tira todo lo que llegó
+            buffer_reset(&connection->input);
+            selector_set_interest_key(key, OP_READ);
+            return;
+        }
+        buffer_read_adv(&connection->input, rest_of_long_line);
+        connection->discarding_long_line = false;
+    }
+
+    size_t length = line_length(&connection->input);
+    if (length > 0) {
+        char line[MGMT_LINE_MAX];
+        take_line(&connection->input, length, line);
+        process_request(connection, line);
+        selector_set_interest_key(key, OP_WRITE);
+        return;
+    }
+
+    // la línea llegó a medias: se lleva al principio para hacerle lugar al resto
+    buffer_compact(&connection->input);
+    if (!buffer_can_write(&connection->input)) {
+        // el buffer se llenó y no apareció el \n: el pedido pasa el tope
+        buffer_reset(&connection->input);
+        connection->discarding_long_line = true;
+        output_append(connection, "-ERR TOOLONG\r\n");
+        selector_set_interest_key(key, OP_WRITE);
+        return;
+    }
+    selector_set_interest_key(key, OP_READ);
 }
 
 void mgmt_passive_accept(struct selector_key *key) {
@@ -102,12 +179,12 @@ static void mgmt_write(struct selector_key *key) {
     buffer_read_adv(&connection->output, sent);
 
     if (!buffer_can_read(&connection->output)) {
-        // se envió todo lo del buffer, esperamos al próximo pedido
-        selector_set_interest_key(key, OP_READ);
+        // se envió toda la respuesta, sigue con el próximo pedido
+        serve_next_request(key);
     }
 }
 
-/** lee lo que llegó (WIP) */
+/** lee lo que llegó y atiende el pedido si ya está completo */
 static void mgmt_read(struct selector_key *key) {
     struct management_connection *connection = connection_of(key);
     size_t free_space;
@@ -126,9 +203,7 @@ static void mgmt_read(struct selector_key *key) {
         return;
     }
     buffer_write_adv(&connection->input, received);
-
-    // TODO: buscar fin de línea y procesar el pedido
-    buffer_reset(&connection->input);
+    serve_next_request(key);
 }
 
 /** el selector lo llama al des-registrar el fd, también al apagar el servidor */

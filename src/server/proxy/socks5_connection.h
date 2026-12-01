@@ -9,6 +9,7 @@
  */
 #include <netdb.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #include "buffer.h"
 #include "selector.h"
@@ -100,6 +101,12 @@ struct socks5_connection_data {
 
     /** cantidad de fds registrados en el selector que apuntan a esta estructura */
     unsigned references;
+
+    /** último evento de I/O (segundos de CLOCK_MONOTONIC), para los timeouts */
+    time_t last_activity;
+
+    /** lista de conexiones vivas, para recorrerlas en socksv5_timeout_sweep */
+    struct socks5_connection_data *prev, *next;
 };
 
 #define ATTACHMENT(key) ((struct socks5_connection_data *)(key)->data)

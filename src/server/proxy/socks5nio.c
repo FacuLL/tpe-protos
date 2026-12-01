@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -14,6 +15,14 @@
 #include "socks5nio.h"
 
 #define N(x) (sizeof(x) / sizeof((x)[0]))
+
+/** máximo sin actividad desde el accept hasta terminar el request (anti slowloris) */
+#define SOCKS5_HANDSHAKE_TIMEOUT_S 30
+/** máximo sin tráfico en COPY */
+#define SOCKS5_IDLE_TIMEOUT_S      300
+
+/** conexiones vivas (lista doblemente enlazada), para los timeouts */
+static struct socks5_connection_data *connections = NULL;
 
 static struct socks5_connection_data *socks_new(int client_fd);
 static void socks_destroy(struct socks5_connection_data *data);
@@ -87,8 +96,17 @@ const struct fd_handler socks5_handler = {
     .handle_close = socksv5_close,
 };
 
+/** segundos de CLOCK_MONOTONIC (no salta si cambia la hora del sistema) */
+static time_t
+now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec;
+}
+
 static void
 socksv5_read(struct selector_key *key) {
+    ATTACHMENT(key)->last_activity = now_seconds();
     const enum socks5_state st = stm_handler_read(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -97,6 +115,7 @@ socksv5_read(struct selector_key *key) {
 
 static void
 socksv5_write(struct selector_key *key) {
+    ATTACHMENT(key)->last_activity = now_seconds();
     const enum socks5_state st = stm_handler_write(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -111,6 +130,7 @@ socksv5_block(struct selector_key *key) {
         // conexión: no es para esta (stm abortaría sin on_block_ready)
         return;
     }
+    s->last_activity = now_seconds();
     const enum socks5_state st = stm_handler_block(&s->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -174,6 +194,28 @@ fail:
 }
 
 void
+socksv5_timeout_sweep(fd_selector s) {
+    static time_t last_sweep = 0;
+    const time_t now = now_seconds();
+    if (now == last_sweep) {
+        return;   // a lo sumo una pasada por segundo
+    }
+    last_sweep = now;
+
+    struct socks5_connection_data *next;
+    for (struct socks5_connection_data *c = connections; c != NULL; c = next) {
+        next = c->next;   // socksv5_done puede liberar `c'
+        const time_t limit = stm_state(&c->stm) == COPY
+                           ? SOCKS5_IDLE_TIMEOUT_S
+                           : SOCKS5_HANDSHAKE_TIMEOUT_S;
+        if (now - c->last_activity >= limit) {
+            struct selector_key key = { .s = s, .fd = c->client_fd, .data = c };
+            socksv5_done(&key);
+        }
+    }
+}
+
+void
 socksv5_pool_destroy(void) {
     // nada que liberar todavía (no hay pool)
 }
@@ -205,6 +247,13 @@ socks_new(const int client_fd) {
     data->stm.max_state = N(socks5_states) - 1;
     stm_init(&data->stm);
 
+    data->last_activity = now_seconds();
+    data->next = connections;
+    if (connections != NULL) {
+        connections->prev = data;
+    }
+    connections = data;
+
     // balanceado con metrics_connection_closed en socks_destroy
     metrics_connection_opened();
     return data;
@@ -221,6 +270,15 @@ socks_destroy(struct socks5_connection_data *data) {
         return;
     }
     request_resolv_abandon(data);   // si se destruye mientras resuelve (timeout, apagado)
+
+    if (data->prev != NULL) {
+        data->prev->next = data->next;
+    } else {
+        connections = data->next;
+    }
+    if (data->next != NULL) {
+        data->next->prev = data->prev;
+    }
 
     if (data->origin_resolution != NULL) {
         freeaddrinfo(data->origin_resolution);

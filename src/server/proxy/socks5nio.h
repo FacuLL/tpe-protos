@@ -14,6 +14,13 @@
 /** handler de lectura del socket pasivo SOCKS: acepta una conexión nueva */
 void socksv5_passive_accept(struct selector_key *key);
 
+/**
+ * cierra las conexiones inactivas: más de 30 s sin actividad durante el
+ * handshake, o más de 300 s sin tráfico en la copia. Se llama después de
+ * cada selector_select; hace a lo sumo una pasada por segundo.
+ */
+void socksv5_timeout_sweep(fd_selector s);
+
 /** libera los recursos globales (pool de conexiones) al terminar */
 void socksv5_pool_destroy(void);
 

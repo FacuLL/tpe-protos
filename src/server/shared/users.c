@@ -11,9 +11,6 @@
 
 #include "users.h"
 
-/** máximo de usuarios registrados a la vez */
-#define USERS_CAPACITY 128
-
 struct user_entry {
     char name[USERS_MAX_NAME_LEN + 1];
     char pass[USERS_MAX_PASS_LEN + 1];

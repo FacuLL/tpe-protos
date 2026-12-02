@@ -19,9 +19,22 @@ struct user_entry {
 static struct user_entry users[USERS_CAPACITY];
 static size_t            n_users;
 
+/** letras ASCII, dígitos, '_' y '-' */
+static bool
+valid_name_char(const unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        || c == '_' || c == '-';
+}
+
+/** ASCII imprimible sin el espacio (0x21 a 0x7E) */
+static bool
+valid_pass_char(const unsigned char c) {
+    return c >= 0x21 && c <= 0x7E;
+}
+
 /**
- * true si `s' tiene entre 1 y `max' caracteres imprimibles.
- * ':' se rechaza en el nombre porque -u usa el formato nombre:clave.
+ * true si el string 's' tiene entre 1 y 'max' caracteres permitidos.
+ * Sigue las reglas del protocolo de management (para evitar que un nombre sea '.' y termine una lista, por ejemplo).
  */
 static bool
 valid_field(const char *s, const size_t max, const bool is_name) {
@@ -31,7 +44,8 @@ valid_field(const char *s, const size_t max, const bool is_name) {
     size_t len = 0;
     for (; s[len] != '\0'; len++) {
         const unsigned char c = (unsigned char) s[len];
-        if (len >= max || c < 0x20 || c == 0x7F || (is_name && c == ':')) {
+        const bool allowed = is_name ? valid_name_char(c) : valid_pass_char(c);
+        if (len >= max || !allowed) {
             return false;
         }
     }

@@ -129,6 +129,7 @@ main(const int argc, char **argv) {
             goto finally;
         }
     }
+    mgmt_init(&args);
 
     // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
     // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
@@ -211,6 +212,7 @@ main(const int argc, char **argv) {
             goto finally;
         }
         socksv5_timeout_sweep(selector);
+        mgmt_timeout_sweep(selector);
     }
     fprintf(stdout, "Signal received, cleaning up and exiting\n");
 

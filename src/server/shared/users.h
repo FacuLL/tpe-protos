@@ -14,6 +14,9 @@
 #define USERS_MAX_NAME_LEN 255
 #define USERS_MAX_PASS_LEN 255
 
+/** máximo de usuarios registrados a la vez */
+#define USERS_CAPACITY 128
+
 enum users_status {
     USERS_OK,
     /** ya existe un usuario con ese nombre */

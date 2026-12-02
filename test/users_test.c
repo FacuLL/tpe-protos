@@ -49,6 +49,11 @@ START_TEST (test_users_invalid) {
     ck_assert_int_eq(USERS_INVALID, users_add("x", ""));
     ck_assert_int_eq(USERS_INVALID, users_add("a:b", "x"));
     ck_assert_int_eq(USERS_INVALID, users_add("a\nb", "x"));
+    ck_assert_int_eq(USERS_INVALID, users_add("a b", "x"));
+    ck_assert_int_eq(USERS_INVALID, users_add("x", "con espacio"));
+    ck_assert_int_eq(USERS_INVALID, users_add("x", "cl\xc3\xa1ve")); // no ASCII
+    ck_assert_int_eq(USERS_OK,      users_add("juan.perez@mail", "!#$%&~:"));
+    ck_assert_int_eq(USERS_OK,      users_add(".", "x"));            // management lo escapa en USERS
     ck_assert_int_eq(USERS_INVALID, users_add(largo, "x"));
     largo[USERS_MAX_NAME_LEN] = '\0';  // 255: justo el máximo
     ck_assert_int_eq(USERS_OK, users_add(largo, "x"));

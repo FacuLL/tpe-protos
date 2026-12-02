@@ -11,9 +11,6 @@
 
 #include "users.h"
 
-/** máximo de usuarios registrados a la vez */
-#define USERS_CAPACITY 128
-
 struct user_entry {
     char name[USERS_MAX_NAME_LEN + 1];
     char pass[USERS_MAX_PASS_LEN + 1];
@@ -22,9 +19,22 @@ struct user_entry {
 static struct user_entry users[USERS_CAPACITY];
 static size_t            n_users;
 
+/** ASCII imprimible sin el espacio (0x21 a 0x7E). El espacio no, porque separa los argumentos de management */
+static bool
+valid_pass_char(const unsigned char c) {
+    return c >= 0x21 && c <= 0x7E;
+}
+
+/** lo mismo que la clave, menos ':', que en -u separa el nombre de la clave */
+static bool
+valid_name_char(const unsigned char c) {
+    return valid_pass_char(c) && c != ':';
+}
+
 /**
- * true si `s' tiene entre 1 y `max' caracteres imprimibles.
- * ':' se rechaza en el nombre porque -u usa el formato nombre:clave.
+ * true si el string 's' tiene entre 1 y 'max' caracteres permitidos.
+ * Sigue las reglas del protocolo de management. Un nombre que empieza con '.' no corta la lista de USERS
+ * porque management lo escapa (le agrega otro '.' adelante, como POP3)
  */
 static bool
 valid_field(const char *s, const size_t max, const bool is_name) {
@@ -34,7 +44,8 @@ valid_field(const char *s, const size_t max, const bool is_name) {
     size_t len = 0;
     for (; s[len] != '\0'; len++) {
         const unsigned char c = (unsigned char) s[len];
-        if (len >= max || c < 0x20 || c == 0x7F || (is_name && c == ':')) {
+        const bool allowed = is_name ? valid_name_char(c) : valid_pass_char(c);
+        if (len >= max || !allowed) {
             return false;
         }
     }

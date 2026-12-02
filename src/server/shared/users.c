@@ -19,22 +19,22 @@ struct user_entry {
 static struct user_entry users[USERS_CAPACITY];
 static size_t            n_users;
 
-/** letras ASCII, dígitos, '_' y '-' */
-static bool
-valid_name_char(const unsigned char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-        || c == '_' || c == '-';
-}
-
-/** ASCII imprimible sin el espacio (0x21 a 0x7E) */
+/** ASCII imprimible sin el espacio (0x21 a 0x7E). El espacio no, porque separa los argumentos de management */
 static bool
 valid_pass_char(const unsigned char c) {
     return c >= 0x21 && c <= 0x7E;
 }
 
+/** lo mismo que la clave, menos ':', que en -u separa el nombre de la clave */
+static bool
+valid_name_char(const unsigned char c) {
+    return valid_pass_char(c) && c != ':';
+}
+
 /**
  * true si el string 's' tiene entre 1 y 'max' caracteres permitidos.
- * Sigue las reglas del protocolo de management (para evitar que un nombre sea '.' y termine una lista, por ejemplo).
+ * Sigue las reglas del protocolo de management. Un nombre que empieza con '.' no corta la lista de USERS
+ * porque management lo escapa (le agrega otro '.' adelante, como POP3)
  */
 static bool
 valid_field(const char *s, const size_t max, const bool is_name) {

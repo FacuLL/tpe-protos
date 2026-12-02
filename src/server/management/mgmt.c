@@ -23,9 +23,9 @@
 #define MGMT_LINE_MAX     1024
 /**
  * buffer de salida. Tiene que entrar la respuesta más larga, que es USERS con la lista llena:
- * "+OK\r\n", cada nombre de hasta 255 bytes con su \r\n, y ".\r\n" (unos 33 KB)
+ * "+OK\r\n", cada nombre de hasta 255 bytes con el '.' del escape y su \r\n, y ".\r\n" (unos 33 KB)
  */
-#define MGMT_OUTPUT_SIZE  (5 + USERS_CAPACITY * (USERS_MAX_NAME_LEN + 2) + 3)
+#define MGMT_OUTPUT_SIZE  (5 + USERS_CAPACITY * (1 + USERS_MAX_NAME_LEN + 2) + 3)
 /** SET BUFFER acepta hasta 7 dígitos, el máximo (1048576) tiene 7 */
 #define MGMT_MAX_BUFFER_DIGITS       7
 /** el Greeting del protocolo */
@@ -287,7 +287,9 @@ static void command_metrics(struct management_connection *connection, const stru
 /** users_foreach la llama una vez por usuario. 'data' es la conexión que pidió USERS */
 static void append_user_name(const char *name, void *data) {
     struct management_connection *connection = data;
-    output_append_format(connection, "%s\r\n", name);
+    // como en POP3: un dato que empieza con '.' se manda con otro '.' adelante, así ".\r\n" solo puede ser el fin de la lista
+    const char *escape = name[0] == '.' ? "." : "";
+    output_append_format(connection, "%s%s\r\n", escape, name);
 }
 
 static void command_users(struct management_connection *connection, const struct request *request) {

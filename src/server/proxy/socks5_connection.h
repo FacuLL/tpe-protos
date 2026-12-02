@@ -102,8 +102,10 @@ struct socks5_connection_data {
     /** cantidad de fds registrados en el selector que apuntan a esta estructura */
     unsigned references;
 
-    /** último evento de I/O (segundos de CLOCK_MONOTONIC), para los timeouts */
-    time_t last_activity;
+    /** momento del accept (milisegundos de CLOCK_MONOTONIC): plazo del handshake */
+    uint64_t accepted_at;
+    /** último evento de I/O (milisegundos de CLOCK_MONOTONIC): inactividad en COPY */
+    uint64_t last_activity;
 
     /** lista de conexiones vivas, para recorrerlas en socksv5_timeout_sweep */
     struct socks5_connection_data *prev, *next;

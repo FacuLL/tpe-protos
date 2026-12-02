@@ -25,9 +25,10 @@ size_t socksv5_init(void);
 void socksv5_passive_accept(struct selector_key *key);
 
 /**
- * cierra las conexiones inactivas: más de 30 s sin actividad durante el
- * handshake, o más de 300 s sin tráfico en la copia. Se llama después de
- * cada selector_select; hace a lo sumo una pasada por segundo.
+ * cierra las conexiones vencidas: las que no terminaron el handshake (no
+ * llegaron a COPY) a los 30 s del accept, y las que llevan más de 300 s sin
+ * tráfico en la copia. Se llama después de cada selector_select; recorre la
+ * lista a lo sumo cada 250 ms.
  */
 void socksv5_timeout_sweep(fd_selector s);
 

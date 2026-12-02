@@ -212,6 +212,7 @@ main(const int argc, char **argv) {
             goto finally;
         }
         socksv5_timeout_sweep(selector);
+        mgmt_timeout_sweep(selector);
     }
     fprintf(stdout, "Signal received, cleaning up and exiting\n");
 

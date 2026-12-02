@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "buffer.h"
@@ -35,9 +36,15 @@
 #define MGMT_MAX_AUTH_FAILURES       3
 /** errores seguidos del cliente (SYNTAX, UNKNOWN, TOOLONG, STATE) antes de cerrar */
 #define MGMT_MAX_CONSECUTIVE_ERRORS  5
+/** segundos sin recibir nada antes de cerrar la sesión */
+#define MGMT_IDLE_TIMEOUT_SECONDS    300
 
 /** estado de una conexión de administrador */
 struct management_connection {
+    int      fd;
+    time_t   last_activity;                 /** cuándo se recibió algo por última vez, en segundos del reloj monotónico */
+    struct management_connection *previous; /** lista de conexiones abiertas, para que mgmt_timeout_sweep las recorra */
+    struct management_connection *next;
     buffer   input;
     buffer   output;
     bool     discarding_long_line;          /** llegó una línea de más de MGMT_LINE_MAX: se descarta todo hasta el próximo \n */
@@ -59,6 +66,9 @@ struct request {
 /** administradores que llegaron con -a. Los carga mgmt_init */
 static const struct users *admins = NULL;
 
+/** primera conexión de la lista de abiertas (NULL si no hay ninguna) */
+static struct management_connection *open_connections = NULL;
+
 static void mgmt_read (struct selector_key *key);
 static void mgmt_write(struct selector_key *key);
 static void mgmt_close(struct selector_key *key);
@@ -72,6 +82,35 @@ static const struct fd_handler mgmt_handler = {
 /** la conexión que se guardó en el selector al registrar el fd */
 static struct management_connection *connection_of(struct selector_key *key) {
     return key->data;
+}
+
+/** segundos del reloj monotónico, que no salta si alguien cambia la hora de la máquina */
+static time_t now_seconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec;
+}
+
+/** la agrega al principio de la lista de conexiones abiertas */
+static void add_to_open_connections(struct management_connection *connection) {
+    connection->previous = NULL;
+    connection->next = open_connections;
+    if (open_connections != NULL) {
+        open_connections->previous = connection;
+    }
+    open_connections = connection;
+}
+
+/** la saca de la lista uniendo a su anterior con su siguiente. Con los dos punteros no hace falta recorrer */
+static void remove_from_open_connections(struct management_connection *connection) {
+    if (connection->previous != NULL) {
+        connection->previous->next = connection->next;
+    } else {
+        open_connections = connection->next;
+    }
+    if (connection->next != NULL) {
+        connection->next->previous = connection->previous;
+    }
 }
 
 /** copia el string 's' al buffer de salida, da false si no entra */
@@ -480,6 +519,8 @@ void mgmt_passive_accept(struct selector_key *key) {
         close(client_fd);
         return;
     }
+    connection->fd = client_fd;
+    connection->last_activity = now_seconds();
     buffer_init(&connection->input,  sizeof(connection->input_bytes),  connection->input_bytes);
     buffer_init(&connection->output, sizeof(connection->output_bytes), connection->output_bytes);
 
@@ -489,6 +530,26 @@ void mgmt_passive_accept(struct selector_key *key) {
     if (selector_register(key->s, client_fd, &mgmt_handler, OP_WRITE, connection) != SELECTOR_SUCCESS) {
         free(connection);
         close(client_fd);
+        return;
+    }
+    add_to_open_connections(connection);
+}
+
+/**
+ * cierra las sesiones que pasaron MGMT_IDLE_TIMEOUT_SECONDS sin recibir nada.
+ * Solo cuenta lo recibido: un cliente que no lee sus respuestas queda trabado en OP_WRITE,
+ * no se le lee nada, y también termina cerrado
+ */
+void mgmt_timeout_sweep(fd_selector selector) {
+    const time_t now = now_seconds();
+    struct management_connection *connection = open_connections;
+    while (connection != NULL) {
+        // se guarda antes, porque desregistrar el fd llama a mgmt_close, que libera 'connection'
+        struct management_connection *next = connection->next;
+        if (now - connection->last_activity >= MGMT_IDLE_TIMEOUT_SECONDS) {
+            selector_unregister_fd(selector, connection->fd);
+        }
+        connection = next;
     }
 }
 
@@ -536,12 +597,15 @@ static void mgmt_read(struct selector_key *key) {
         end_connection(key); // ECONNRESET y similares
         return;
     }
+    connection->last_activity = now_seconds();
     buffer_write_adv(&connection->input, received);
     serve_next_request(key);
 }
 
 /** el selector lo llama al des-registrar el fd, también al apagar el servidor */
 static void mgmt_close(struct selector_key *key) {
+    struct management_connection *connection = connection_of(key);
+    remove_from_open_connections(connection);
     close(key->fd);
-    free(connection_of(key));
+    free(connection);
 }

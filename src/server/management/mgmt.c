@@ -258,36 +258,6 @@ static void command_users(struct management_connection *connection, const struct
     output_append(connection, ".\r\n");
 }
 
-/** letras ASCII, dígitos, '_' y '-', lo que el protocolo permite en un nombre de usuario */
-static bool is_name_character(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-}
-
-/** ASCII imprimible sin el espacio (0x21 a 0x7E), lo que el protocolo permite en una clave */
-static bool is_password_character(char c) {
-    return c >= 0x21 && c <= 0x7E;
-}
-
-/** true si 'text' tiene entre 1 y 'max_length' caracteres y todos pasan la función 'is_allowed' */
-static bool is_valid_field(const char *text, size_t max_length, bool (*is_allowed)(char c)) {
-    size_t length = 0;
-    while (text[length] != '\0') {
-        if (length == max_length || !is_allowed(text[length])) {
-            return false;
-        }
-        length++;
-    }
-    return length > 0;
-}
-
-static bool is_valid_user_name(const char *name) {
-    return is_valid_field(name, USERS_MAX_NAME_LEN, is_name_character);
-}
-
-static bool is_valid_password(const char *password) {
-    return is_valid_field(password, USERS_MAX_PASS_LEN, is_password_character);
-}
-
 /** respuesta para cada resultado de users.c, los errores corresponden uno a uno con los códigos del protocolo */
 static const char *users_status_replies[] = {
     [USERS_OK]        = "+OK\r\n",
@@ -301,30 +271,18 @@ static void reply_users_status(struct management_connection *connection, enum us
     output_append(connection, users_status_replies[status]);
 }
 
+// users.c valida el nombre y la clave con las reglas del protocolo y devuelve USERS_INVALID si no cumplen
+
 static void command_adduser(struct management_connection *connection, const struct request *request) {
-    const char *name     = request->arguments[0];
-    const char *password = request->arguments[1];
-    // users.c acepta más caracteres que el protocolo, así que el nombre y la clave se validan acá
-    if (!is_valid_user_name(name) || !is_valid_password(password)) {
-        reply_users_status(connection, USERS_INVALID);
-        return;
-    }
-    reply_users_status(connection, users_add(name, password));
+    reply_users_status(connection, users_add(request->arguments[0], request->arguments[1]));
 }
 
 static void command_deluser(struct management_connection *connection, const struct request *request) {
-    // el nombre no se valida: un usuario cargado con -u puede tener caracteres que el protocolo no deja crear, y igual se tiene que poder borrar
     reply_users_status(connection, users_remove(request->arguments[0]));
 }
 
 static void command_passwd(struct management_connection *connection, const struct request *request) {
-    const char *name     = request->arguments[0];
-    const char *password = request->arguments[1];
-    if (!is_valid_password(password)) {
-        reply_users_status(connection, USERS_INVALID);
-        return;
-    }
-    reply_users_status(connection, users_set_password(name, password));
+    reply_users_status(connection, users_set_password(request->arguments[0], request->arguments[1]));
 }
 
 static void command_config(struct management_connection *connection, const struct request *request) {

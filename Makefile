@@ -1,7 +1,9 @@
 # TPE Protocolos de Comunicación 2026/2 - proxy SOCKSv5
 #
 # Targets:
-#   make / make all    compila el servidor (bin/socks5d)
+#   make / make all    compila el servidor (bin/socks5d) y el cliente de management (bin/bobi)
+#   make server        compila solo el servidor
+#   make client        compila solo el cliente
 #   make test          compila y corre los tests unitarios (requiere libcheck)
 #   make clean         borra los artefactos generados
 #
@@ -30,21 +32,30 @@ BIN_DIR  := bin
 
 UTILS_SRC  := $(wildcard $(SRC_DIR)/utils/*.c)
 SERVER_SRC := $(shell find $(SRC_DIR)/server -name '*.c')
+CLIENT_SRC := $(shell find $(SRC_DIR)/client -name '*.c')
 
 UTILS_OBJ  := $(UTILS_SRC:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
 SERVER_OBJ := $(SERVER_SRC:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
+CLIENT_OBJ := $(CLIENT_SRC:$(SRC_DIR)/%.c=$(OBJ_DIR)/%.o)
 
 SERVER_BIN := $(BIN_DIR)/socks5d
+CLIENT_BIN := $(BIN_DIR)/bobi
 
 # targets
 
-.PHONY: all server test clean
+.PHONY: all server client test clean
 
-all: server
+all: server client
 
 server: $(SERVER_BIN)
 
+client: $(CLIENT_BIN)
+
 $(SERVER_BIN): $(SERVER_OBJ) $(UTILS_OBJ) | $(BIN_DIR)
+	$(CC) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# el cliente no usa nada de utils/: es bloqueante y no necesita el selector
+$(CLIENT_BIN): $(CLIENT_OBJ) | $(BIN_DIR)
 	$(CC) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
@@ -89,4 +100,4 @@ test: $(addprefix $(TEST_BIN)/,$(TESTS))
 clean:
 	rm -rf $(OBJ_DIR) $(BIN_DIR)
 
--include $(SERVER_OBJ:.o=.d) $(UTILS_OBJ:.o=.d)
+-include $(SERVER_OBJ:.o=.d) $(CLIENT_OBJ:.o=.d) $(UTILS_OBJ:.o=.d)

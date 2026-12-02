@@ -20,10 +20,16 @@
 
 #define N(x) (sizeof(x) / sizeof((x)[0]))
 
-/** máximo sin actividad desde el accept hasta terminar el request (anti slowloris) */
-#define SOCKS5_HANDSHAKE_TIMEOUT_S 30
+/**
+ * plazo total desde el accept hasta entrar en COPY. Se mide desde el accept y
+ * no por inactividad: si no, un cliente que manda un byte cada pocos segundos
+ * retiene la conexión para siempre sin terminar el handshake (slowloris).
+ */
+#define SOCKS5_HANDSHAKE_TIMEOUT_MS (30 * 1000)
 /** máximo sin tráfico en COPY */
-#define SOCKS5_IDLE_TIMEOUT_S      300
+#define SOCKS5_IDLE_TIMEOUT_MS      (300 * 1000)
+/** cada cuánto se recorre la lista de conexiones buscando vencidas */
+#define SWEEP_INTERVAL_MS          250
 
 /**
  * fds que no son de conexiones SOCKS: stdin/stdout/stderr, los dos sockets
@@ -117,17 +123,20 @@ const struct fd_handler socks5_handler = {
     .handle_close = socksv5_close,
 };
 
-/** segundos de CLOCK_MONOTONIC (no salta si cambia la hora del sistema) */
-static time_t
-now_seconds(void) {
+/**
+ * milisegundos de CLOCK_MONOTONIC (no salta si cambia la hora del sistema).
+ * Con segundos enteros el plazo efectivo quedaba hasta 1 s más corto.
+ */
+static uint64_t
+now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec;
+    return (uint64_t) ts.tv_sec * 1000 + (uint64_t) ts.tv_nsec / 1000000;
 }
 
 static void
 socksv5_read(struct selector_key *key) {
-    ATTACHMENT(key)->last_activity = now_seconds();
+    ATTACHMENT(key)->last_activity = now_ms();
     const enum socks5_state st = stm_handler_read(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -136,7 +145,7 @@ socksv5_read(struct selector_key *key) {
 
 static void
 socksv5_write(struct selector_key *key) {
-    ATTACHMENT(key)->last_activity = now_seconds();
+    ATTACHMENT(key)->last_activity = now_ms();
     const enum socks5_state st = stm_handler_write(&ATTACHMENT(key)->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -151,7 +160,7 @@ socksv5_block(struct selector_key *key) {
         // conexión: no es para esta (stm abortaría sin on_block_ready)
         return;
     }
-    s->last_activity = now_seconds();
+    s->last_activity = now_ms();
     const enum socks5_state st = stm_handler_block(&s->stm, key);
     if (st == ERROR || st == DONE) {
         socksv5_done(key);
@@ -252,20 +261,20 @@ socksv5_init(void) {
 
 void
 socksv5_timeout_sweep(fd_selector s) {
-    static time_t last_sweep = 0;
-    const time_t now = now_seconds();
-    if (now == last_sweep) {
-        return;   // a lo sumo una pasada por segundo
+    static uint64_t last_sweep = 0;
+    const uint64_t now = now_ms();
+    if (now - last_sweep < SWEEP_INTERVAL_MS) {
+        return;   // no hace falta recorrer la lista en cada evento
     }
     last_sweep = now;
 
     struct socks5_connection_data *next;
     for (struct socks5_connection_data *c = connections; c != NULL; c = next) {
         next = c->next;   // socksv5_done puede liberar `c'
-        const time_t limit = stm_state(&c->stm) == COPY
-                           ? SOCKS5_IDLE_TIMEOUT_S
-                           : SOCKS5_HANDSHAKE_TIMEOUT_S;
-        if (now - c->last_activity >= limit) {
+        const bool expired = stm_state(&c->stm) == COPY
+                           ? now - c->last_activity >= SOCKS5_IDLE_TIMEOUT_MS
+                           : now - c->accepted_at   >= SOCKS5_HANDSHAKE_TIMEOUT_MS;
+        if (expired) {
             struct selector_key key = { .s = s, .fd = c->client_fd, .data = c };
             socksv5_done(&key);
         }
@@ -307,7 +316,8 @@ socks_new(const int client_fd) {
     data->stm.max_state = N(socks5_states) - 1;
     stm_init(&data->stm);
 
-    data->last_activity = now_seconds();
+    data->accepted_at   = now_ms();
+    data->last_activity = data->accepted_at;
     data->next = connections;
     if (connections != NULL) {
         connections->prev = data;

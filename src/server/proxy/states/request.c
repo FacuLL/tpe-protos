@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "buffer_io.h"
+#include "logger.h"
 #include "metrics.h"
 #include "socks5_connection.h"
 
@@ -389,6 +390,41 @@ unsigned request_write_init(const unsigned state, struct selector_key *key) {
     return state;
 }
 
+/**
+ * registra el pedido en el registro de accesos, con el destino tal como lo pidió el
+ * cliente: el FQDN sin resolver o la IP en texto. IPv6 va entre corchetes para que
+ * "host:puerto" no sea ambiguo
+ */
+static void log_request(const struct socks5_connection_data *s, const enum socks5_reply reply) {
+    const struct request *r = &s->client.request.request;
+    // "[" + IPv6 + "]"; INET6_ADDRSTRLEN ya cuenta el '\0'
+    char ip[INET6_ADDRSTRLEN + 2];
+    const char *dest = NULL;   // ATYP desconocido: el logger escribe "-"
+
+    switch (r->dest_atyp) {
+        case SOCKS5_ATYP_DOMAINNAME:
+            dest = r->dest_addr.fqdn;
+            break;
+        case SOCKS5_ATYP_IPV4:
+            if (inet_ntop(AF_INET, &r->dest_addr.ipv4.sin_addr, ip, sizeof(ip)) != NULL) {
+                dest = ip;
+            }
+            break;
+        case SOCKS5_ATYP_IPV6:
+            ip[0] = '[';
+            if (inet_ntop(AF_INET6, &r->dest_addr.ipv6.sin6_addr, ip + 1, sizeof(ip) - 2) != NULL) {
+                strcat(ip, "]");
+                dest = ip;
+            }
+            break;
+        default:
+            break;
+    }
+
+    const char *user = s->username[0] != '\0' ? s->username : NULL;
+    log_access(user, (const struct sockaddr *) &s->client_addr, dest, ntohs(r->dest_port), reply);
+}
+
 unsigned request_write(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     const enum socks5_reply reply = s->client.request.reply;
@@ -402,7 +438,7 @@ unsigned request_write(struct selector_key *key) {
     }
 
     metrics_request_replied(reply);
-    // TODO: log_access(...) cuando exista el logger
+    log_request(s, reply);
 
     // ante un fallo, el servidor cierra la conexión después de responder (RFC 1928)
     return reply == SOCKS5_REPLY_SUCCEEDED ? COPY : ERROR;

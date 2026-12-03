@@ -20,9 +20,6 @@
 
 ## Facu (proxy)
 
-- **Rechazar CONNECT a management.** Si el destino del request es la dirección
-  y puerto de management, responder REP `0x02` (connection not allowed) sin
-  conectar.
 - **Métricas:** `metrics_request_failed()` se reemplazó por
   `metrics_request_replied(uint8_t reply)`: llamarla siempre que se envía el
   reply del request, con el código REP (éxito o error).

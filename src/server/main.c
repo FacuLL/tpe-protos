@@ -176,7 +176,8 @@ main(const int argc, char **argv) {
     }
 
     // el logger necesita el selector: escribe cuando el fd está listo (OP_WRITE)
-    // TODO: path del registro cuando la cátedra publique los argumentos; NULL = stdout
+    // los argumentos de la cátedra no tienen opción para el archivo del registro: va a
+    // stdout (NULL) y quien opera el servidor lo redirige (socks5d ... > accesos.log)
     if (!logger_init(selector, NULL)) {
         err_msg = "initializing logger";
         goto finally;

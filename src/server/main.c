@@ -21,14 +21,19 @@
 #include <unistd.h>
 
 #include "args.h"
+#include "config.h"
+#include "logger.h"
+#include "metrics.h"
 #include "mgmt.h"
+#include "users.h"
 #include "selector.h"
 #include "socks5nio.h"
 
 #define PORT_STR_LEN      6     /* "65535" + '\0' */
 #define LISTEN_BACKLOG    SOMAXCONN
 #define SELECTOR_INITIAL  1024
-#define SELECT_TIMEOUT_S  10
+#define SELECT_TIMEOUT_S  1     /* también marca cada cuánto se revisan los timeouts */
+#define MIN_CONNECTIONS   500   /* conexiones simultáneas que pide el enunciado */
 
 static volatile sig_atomic_t done = false;
 
@@ -114,7 +119,17 @@ main(const int argc, char **argv) {
     int              mgmt_fd  = -1;
     int              ret      = 0;
 
-    // TODO: inicializar módulos (usuarios desde args.users, métricas, logger)
+    config_init(&args);
+    metrics_init();
+    users_init();
+    for (int i = 0; i < MAX_USERS && args.users[i].name != NULL; i++) {
+        if (users_add(args.users[i].name, args.users[i].pass) != USERS_OK) {
+            fprintf(stderr, "invalid user: %s\n", args.users[i].name);
+            ret = 1;
+            goto finally;
+        }
+    }
+    mgmt_init(&args);
 
     // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
     // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
@@ -127,6 +142,14 @@ main(const int argc, char **argv) {
         goto finally;
     }
     fprintf(stdout, "SOCKSv5 listening on %s:%hu\n", args.socks_addr, args.socks_port);
+
+    // el tope de conexiones sale del límite de fds que el sistema le dio al proceso
+    const size_t max_connections = socksv5_init();
+    fprintf(stdout, "Accepting up to %zu concurrent connections\n", max_connections);
+    if (max_connections < MIN_CONNECTIONS) {
+        fprintf(stderr, "warning: fd limit too low for %d connections (raise it with ulimit -n)\n",
+                MIN_CONNECTIONS);
+    }
 
     mgmt_fd = create_passive_socket(args.mng_addr, args.mng_port, &err_msg);
     if (mgmt_fd < 0) {
@@ -149,6 +172,14 @@ main(const int argc, char **argv) {
     selector = selector_new(SELECTOR_INITIAL);
     if (selector == NULL) {
         err_msg = "unable to create selector";
+        goto finally;
+    }
+
+    // el logger necesita el selector: escribe cuando el fd está listo (OP_WRITE)
+    // los argumentos de la cátedra no tienen opción para el archivo del registro: va a
+    // stdout (NULL) y quien opera el servidor lo redirige (socks5d ... > accesos.log)
+    if (!logger_init(selector, NULL)) {
+        err_msg = "initializing logger";
         goto finally;
     }
 
@@ -181,6 +212,8 @@ main(const int argc, char **argv) {
             err_msg = "serving";
             goto finally;
         }
+        socksv5_timeout_sweep(selector);
+        mgmt_timeout_sweep(selector);
     }
     fprintf(stdout, "Signal received, cleaning up and exiting\n");
 
@@ -200,7 +233,10 @@ finally:
     selector_close();
 
     socksv5_pool_destroy();
-    // TODO: liberar módulos (usuarios, métricas, logger)
+    mgmt_destroy();
+    users_destroy();
+    // después de selector_destroy: el selector ya no usa el fd y vaciamos la cola
+    logger_destroy();
 
     if (socks_fd >= 0) {
         close(socks_fd);

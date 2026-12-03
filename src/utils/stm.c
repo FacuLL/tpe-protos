@@ -23,30 +23,35 @@ stm_init(struct state_machine *stm) {
     }
 }
 
-inline static void
-handle_first(struct state_machine *stm, struct selector_key *key) {
-    if(stm->current == NULL) {
-        stm->current = stm->states + stm->initial;
-        if(NULL != stm->current->on_arrival) {
-            stm->current->on_arrival(stm->current->state, key);
-        }
-    }
-}
-
+/**
+ * pasa al estado `next' y ejecuta su on_arrival. Si on_arrival pide otro
+ * estado, sigue saltando hasta que uno se quede en el suyo.
+ */
 inline static
 void jump(struct state_machine *stm, unsigned next, struct selector_key *key) {
-    if(next > stm->max_state) {
-        abort();
-    }
-    if(stm->current != stm->states + next) {
+    for(;;) {
+        if(next > stm->max_state) {
+            abort();
+        }
+        if(stm->current == stm->states + next) {
+            return;
+        }
         if(stm->current != NULL && stm->current->on_departure != NULL) {
             stm->current->on_departure(stm->current->state, key);
         }
         stm->current = stm->states + next;
 
-        if(NULL != stm->current->on_arrival) {
-            stm->current->on_arrival(stm->current->state, key);
+        if(NULL == stm->current->on_arrival) {
+            return;
         }
+        next = stm->current->on_arrival(stm->current->state, key);
+    }
+}
+
+inline static void
+handle_first(struct state_machine *stm, struct selector_key *key) {
+    if(stm->current == NULL) {
+        jump(stm, stm->initial, key);
     }
 }
 
@@ -59,7 +64,7 @@ stm_handler_read(struct state_machine *stm, struct selector_key *key) {
     const unsigned int ret = stm->current->on_read_ready(key);
     jump(stm, ret, key);
 
-    return ret;
+    return stm->current->state;   // puede diferir de ret si on_arrival saltó
 }
 
 unsigned
@@ -71,7 +76,7 @@ stm_handler_write(struct state_machine *stm, struct selector_key *key) {
     const unsigned int ret = stm->current->on_write_ready(key);
     jump(stm, ret, key);
 
-    return ret;
+    return stm->current->state;   // puede diferir de ret si on_arrival saltó
 }
 
 unsigned
@@ -83,7 +88,7 @@ stm_handler_block(struct state_machine *stm, struct selector_key *key) {
     const unsigned int ret = stm->current->on_block_ready(key);
     jump(stm, ret, key);
 
-    return ret;
+    return stm->current->state;   // puede diferir de ret si on_arrival saltó
 }
 
 void

@@ -4,8 +4,6 @@
 /**
  * socks5.h - constantes de los protocolos SOCKSv5 (RFC 1928) y
  * autenticación usuario/contraseña (RFC 1929).
- *
- * Compartidas por hello, auth, request y socks5nio.
  */
 
 /* RFC 1928 */

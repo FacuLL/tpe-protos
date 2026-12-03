@@ -57,6 +57,7 @@ usage(const char* progname)
             "Usage: %s [OPTION]...\n"
             "\n"
             "   -h               Imprime la ayuda y termina.\n"
+            "   -a <name>:<pass> Administrador del servicio de management. Hasta 10.\n"
             "   -l <SOCKS addr>  Dirección donde servirá el proxy SOCKS.\n"
             "   -L <conf  addr>  Dirección donde servirá el servicio de management.\n"
             "   -p <SOCKS port>  Puerto entrante conexiones SOCKS.\n"
@@ -84,6 +85,7 @@ parse_args(const int argc, char** argv, struct socks5args* args)
 
     int c;
     int nusers = 0;
+    int nadmins = 0;
 
     while (true)
     {
@@ -92,12 +94,24 @@ parse_args(const int argc, char** argv, struct socks5args* args)
             {0, 0, 0, 0}
         };
 
-        c = getopt_long(argc, argv, "hl:L:Np:P:u:v", long_options, &option_index);
+        c = getopt_long(argc, argv, "a:hl:L:Np:P:u:v", long_options, &option_index);
         if (c == -1)
             break;
 
         switch (c)
         {
+        case 'a':
+            if (nadmins >= MAX_ADMINS)
+            {
+                fprintf(stderr, "maximun number of command line admins reached: %d.\n", MAX_ADMINS);
+                exit(1);
+            }
+            else
+            {
+                user(optarg, args->admins + nadmins);
+                nadmins++;
+            }
+            break;
         case 'h':
             usage(argv[0]);
             break;

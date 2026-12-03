@@ -1,5 +1,5 @@
-#ifndef PARSER_UTILS_H_c2f29bb6482d34fc6f94a09046bbd65a5f668acf
-#define PARSER_UTILS_H_c2f29bb6482d34fc6f94a09046bbd65a5f668acf
+#ifndef PARSER_UTILS_H
+#define PARSER_UTILS_H
 
 /*
  * parser_utils.c -- factory de ciertos parsers típicos

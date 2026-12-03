@@ -232,6 +232,7 @@ finally:
     selector_close();
 
     socksv5_pool_destroy();
+    mgmt_destroy();
     users_destroy();
     // después de selector_destroy: el selector ya no usa el fd y vaciamos la cola
     logger_destroy();

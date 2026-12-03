@@ -33,8 +33,9 @@
 
 /**
  * fds que no son de conexiones SOCKS: stdin/stdout/stderr, los dos sockets
- * pasivos, el fd de reserva, el log, clientes de management y los fds
- * temporales de getaddrinfo.
+ * pasivos, los fds de reserva de SOCKS y de management, el log, las sesiones
+ * de management (MGMT_MAX_SESSIONS, 4, en mgmt.c) y los fds temporales de
+ * getaddrinfo. Si cambia alguno de esos topes, revisar este número.
  */
 #define SOCKS5_RESERVED_FDS        16
 

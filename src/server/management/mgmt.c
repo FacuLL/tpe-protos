@@ -2,6 +2,7 @@
  * mgmt.c - servicio de monitoreo y configuración.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -36,13 +37,26 @@
 #define MGMT_MAX_AUTH_FAILURES       3
 /** errores seguidos del cliente (SYNTAX, UNKNOWN, TOOLONG, STATE) antes de cerrar */
 #define MGMT_MAX_CONSECUTIVE_ERRORS  5
-/** segundos sin recibir nada antes de cerrar la sesión */
-#define MGMT_IDLE_TIMEOUT_SECONDS    300
+/**
+ * plazo total desde el accept para autenticarse. Se mide desde el accept y no por inactividad:
+ * si no, un cliente que manda un byte por segundo sin completar nunca la línea retiene la sesión
+ * para siempre (slowloris). Es el mismo criterio que el handshake SOCKS
+ */
+#define MGMT_AUTH_TIMEOUT_MS         (30 * 1000)
+/** ya autenticada, máximo sin recibir nada antes de cerrar la sesión */
+#define MGMT_IDLE_TIMEOUT_MS         (300 * 1000)
+/**
+ * sesiones simultáneas. Cada una usa un fd, y esos fds salen de los que el proxy
+ * deja fuera de su tope de conexiones (SOCKS5_RESERVED_FDS en socks5nio.c): sin tope,
+ * las sesiones de management le quitan fds a las conexiones SOCKS ya prometidas
+ */
+#define MGMT_MAX_SESSIONS            4
 
 /** estado de una conexión de administrador */
 struct management_connection {
     int      fd;
-    time_t   last_activity;                 /** cuándo se recibió algo por última vez, en segundos del reloj monotónico */
+    uint64_t accepted_at;                   /** cuándo se aceptó, en ms del reloj monotónico */
+    uint64_t last_activity;                 /** cuándo se recibió algo por última vez, en ms del reloj monotónico */
     struct management_connection *previous; /** lista de conexiones abiertas, para que mgmt_timeout_sweep las recorra */
     struct management_connection *next;
     buffer   input;
@@ -69,6 +83,15 @@ static const struct users *admins = NULL;
 /** primera conexión de la lista de abiertas (NULL si no hay ninguna) */
 static struct management_connection *open_connections = NULL;
 
+/** cuántas sesiones hay abiertas, para no pasar MGMT_MAX_SESSIONS */
+static size_t open_sessions = 0;
+
+/**
+ * fd de reserva: si accept falla por falta de fds se cierra este para poder
+ * aceptar y cerrar la conexión pendiente (mismo truco que el accept SOCKS)
+ */
+static int spare_fd = -1;
+
 static void mgmt_read (struct selector_key *key);
 static void mgmt_write(struct selector_key *key);
 static void mgmt_close(struct selector_key *key);
@@ -84,11 +107,14 @@ static struct management_connection *connection_of(struct selector_key *key) {
     return key->data;
 }
 
-/** segundos del reloj monotónico, que no salta si alguien cambia la hora de la máquina */
-static time_t now_seconds(void) {
+/**
+ * milisegundos del reloj monotónico, que no salta si alguien cambia la hora de la máquina.
+ * Con segundos enteros el plazo efectivo quedaba hasta 1 s más corto
+ */
+static uint64_t now_ms(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec;
+    return (uint64_t) now.tv_sec * 1000 + (uint64_t) now.tv_nsec / 1000000;
 }
 
 /** la agrega al principio de la lista de conexiones abiertas */
@@ -505,11 +531,34 @@ static void serve_next_request(struct selector_key *key) {
 
 void mgmt_init(const struct socks5args *args) {
     admins = args->admins;
+    spare_fd = open("/dev/null", O_RDONLY);
+}
+
+void mgmt_destroy(void) {
+    if (spare_fd != -1) {
+        close(spare_fd);
+        spare_fd = -1;
+    }
 }
 
 void mgmt_passive_accept(struct selector_key *key) {
     const int client_fd = accept(key->fd, NULL, NULL);
     if (client_fd == -1) {
+        if ((errno == EMFILE || errno == ENFILE) && spare_fd != -1) {
+            // sin fds la conexión queda en el backlog y pselect avisa de nuevo en cada vuelta
+            // (loop al 100% de CPU). Se libera el fd de reserva para aceptarla y cerrarla en el acto
+            close(spare_fd);
+            const int rejected = accept(key->fd, NULL, NULL);
+            if (rejected != -1) {
+                close(rejected);
+            }
+            spare_fd = open("/dev/null", O_RDONLY);
+        }
+        return;
+    }
+    if (open_sessions >= MGMT_MAX_SESSIONS) {
+        // lleno: se acepta solo para sacarla del backlog (si no, pselect avisa en cada vuelta) y se cierra
+        close(client_fd);
         return;
     }
     if (selector_fd_set_nio(client_fd) == -1) {
@@ -522,7 +571,8 @@ void mgmt_passive_accept(struct selector_key *key) {
         return;
     }
     connection->fd = client_fd;
-    connection->last_activity = now_seconds();
+    connection->accepted_at   = now_ms();
+    connection->last_activity = connection->accepted_at;
     buffer_init(&connection->input,  sizeof(connection->input_bytes),  connection->input_bytes);
     buffer_init(&connection->output, sizeof(connection->output_bytes), connection->output_bytes);
 
@@ -535,20 +585,25 @@ void mgmt_passive_accept(struct selector_key *key) {
         return;
     }
     add_to_open_connections(connection);
+    open_sessions++;
 }
 
 /**
- * cierra las sesiones que pasaron MGMT_IDLE_TIMEOUT_SECONDS sin recibir nada.
+ * cierra las sesiones vencidas: las que no se autenticaron a los MGMT_AUTH_TIMEOUT_MS del accept,
+ * y las autenticadas que pasaron MGMT_IDLE_TIMEOUT_MS sin recibir nada.
  * Solo cuenta lo recibido: un cliente que no lee sus respuestas queda trabado en OP_WRITE,
  * no se le lee nada, y también termina cerrado
  */
 void mgmt_timeout_sweep(fd_selector selector) {
-    const time_t now = now_seconds();
+    const uint64_t now = now_ms();
     struct management_connection *connection = open_connections;
     while (connection != NULL) {
         // se guarda antes, porque desregistrar el fd llama a mgmt_close, que libera 'connection'
         struct management_connection *next = connection->next;
-        if (now - connection->last_activity >= MGMT_IDLE_TIMEOUT_SECONDS) {
+        const bool expired = connection->authenticated
+                           ? now - connection->last_activity >= MGMT_IDLE_TIMEOUT_MS
+                           : now - connection->accepted_at   >= MGMT_AUTH_TIMEOUT_MS;
+        if (expired) {
             selector_unregister_fd(selector, connection->fd);
         }
         connection = next;
@@ -599,7 +654,7 @@ static void mgmt_read(struct selector_key *key) {
         end_connection(key); // ECONNRESET y similares
         return;
     }
-    connection->last_activity = now_seconds();
+    connection->last_activity = now_ms();
     buffer_write_adv(&connection->input, received);
     serve_next_request(key);
 }
@@ -608,6 +663,7 @@ static void mgmt_read(struct selector_key *key) {
 static void mgmt_close(struct selector_key *key) {
     struct management_connection *connection = connection_of(key);
     remove_from_open_connections(connection);
+    open_sessions--;
     close(key->fd);
     free(connection);
 }

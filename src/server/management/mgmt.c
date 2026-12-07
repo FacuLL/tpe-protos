@@ -167,48 +167,89 @@ static void take_line(buffer *input, size_t length, char *line) {
 }
 
 /**
- * atiende el próximo pedido completo que haya en el buffer de entrada.
- * - Si hay uno, deja la respuesta en el buffer de salida y pasa a OP_WRITE.
- * - Si no, pasa a OP_READ a esperar más bytes.
- * 
- * La llaman mgmt_read cuando llegan bytes y mgmt_write cuando termina de mandar
- * una respuesta, porque puede haber otro pedido esperando que ya se leyó
+ * envía lo que haya en el buffer de salida (un solo send).
+ *
+ * Retorna true si quedó todo enviado y la sesión sigue: se puede atender el próximo
+ * pedido. Si no entró todo queda en OP_WRITE y el resto sale en mgmt_write. Si la
+ * conexión terminó (error de I/O, QUIT o un límite alcanzado) ya está liberada.
  */
-static void serve_next_request(struct selector_key *key) {
+static bool flush_output(struct selector_key *key) {
+    struct management_connection *connection = connection_of(key);
+    size_t pending;
+    uint8_t *to_send = buffer_read_ptr(&connection->output, &pending);
+
+    if (pending > 0) {
+        const ssize_t sent = send(key->fd, to_send, pending, MSG_NOSIGNAL);
+        if (sent == -1) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                selector_set_interest_key(key, OP_WRITE);   // se reintenta cuando haya lugar
+                return false;
+            }
+            end_connection(key); // EPIPE, ECONNRESET...: la conexión murió (>_<)
+            return false;
+        }
+        buffer_read_adv(&connection->output, sent);
+        if (buffer_can_read(&connection->output)) {
+            selector_set_interest_key(key, OP_WRITE);
+            return false;
+        }
+    }
+
+    if (connection->close_after_reply) {
+        end_connection(key); // QUIT o se alcanzó un límite de errores, termina la conexión
+        return false;
+    }
+    return true;
+}
+
+/**
+ * atiende los pedidos completos que haya en el buffer de entrada. La respuesta de cada
+ * uno se manda en el momento (select -> read -> write, sin esperar otra vuelta del
+ * selector); si no entra toda, se sigue en mgmt_write y los pedidos que quedan esperan.
+ * Cuando no queda ningún pedido completo, pasa a OP_READ a esperar más bytes.
+ *
+ * La llaman mgmt_read cuando llegan bytes y mgmt_write cuando termina de mandar
+ * una respuesta, porque puede haber otro pedido esperando que ya se leyó.
+ * Es un loop y no recursión: un cliente puede mandar cientos de pedidos de una vez.
+ */
+static void serve_requests(struct selector_key *key) {
     struct management_connection *connection = connection_of(key);
 
-    if (connection->discarding_long_line) {
-        size_t rest_of_long_line = line_length(&connection->input);
-        if (rest_of_long_line == 0) {
-            // todavía no terminó la línea larga (sigue sin aparecer el \n), se tira todo lo que llegó
-            buffer_reset(&connection->input);
-            selector_set_interest_key(key, OP_READ);
-            return;
+    for (;;) {
+        if (connection->discarding_long_line) {
+            size_t rest_of_long_line = line_length(&connection->input);
+            if (rest_of_long_line == 0) {
+                // todavía no terminó la línea larga (sigue sin aparecer el \n), se tira todo lo que llegó
+                buffer_reset(&connection->input);
+                selector_set_interest_key(key, OP_READ);
+                return;
+            }
+            buffer_read_adv(&connection->input, rest_of_long_line);
+            connection->discarding_long_line = false;
         }
-        buffer_read_adv(&connection->input, rest_of_long_line);
-        connection->discarding_long_line = false;
-    }
 
-    size_t length = line_length(&connection->input);
-    if (length > 0) {
-        char line[MGMT_LINE_MAX];
-        take_line(&connection->input, length, line);
-        process_request(connection, line);
-        selector_set_interest_key(key, OP_WRITE);
-        return;
-    }
+        size_t length = line_length(&connection->input);
+        if (length > 0) {
+            char line[MGMT_LINE_MAX];
+            take_line(&connection->input, length, line);
+            process_request(connection, line);
+        } else {
+            // la línea llegó a medias: se lleva al principio para hacerle lugar al resto
+            buffer_compact(&connection->input);
+            if (buffer_can_write(&connection->input)) {
+                selector_set_interest_key(key, OP_READ);
+                return;
+            }
+            // el buffer se llenó y no apareció el \n: el pedido pasa el tope
+            buffer_reset(&connection->input);
+            connection->discarding_long_line = true;
+            reply_client_error(connection, "-ERR TOOLONG request exceeds 1024 bytes\r\n");
+        }
 
-    // la línea llegó a medias: se lleva al principio para hacerle lugar al resto
-    buffer_compact(&connection->input);
-    if (!buffer_can_write(&connection->input)) {
-        // el buffer se llenó y no apareció el \n: el pedido pasa el tope
-        buffer_reset(&connection->input);
-        connection->discarding_long_line = true;
-        reply_client_error(connection, "-ERR TOOLONG request exceeds 1024 bytes\r\n");
-        selector_set_interest_key(key, OP_WRITE);
-        return;
+        if (!flush_output(key)) {
+            return;   // quedó respuesta pendiente (OP_WRITE) o la conexión terminó
+        }
     }
-    selector_set_interest_key(key, OP_READ);
 }
 
 void mgmt_init(const struct socks5args *args) {
@@ -258,16 +299,21 @@ void mgmt_passive_accept(struct selector_key *key) {
     buffer_init(&connection->input,  sizeof(connection->input_bytes),  connection->input_bytes);
     buffer_init(&connection->output, sizeof(connection->output_bytes), connection->output_bytes);
 
-    // el saludo queda en el buffer y se envía cuando el socket acepte escritura
     output_append(connection, MGMT_GREETING);
 
-    if (selector_register(key->s, client_fd, &mgmt_handler, OP_WRITE, connection) != SELECTOR_SUCCESS) {
+    if (selector_register(key->s, client_fd, &mgmt_handler, OP_NOOP, connection) != SELECTOR_SUCCESS) {
         free(connection);
         close(client_fd);
         return;
     }
     add_to_open_connections(connection);
     open_sessions++;
+
+    // el saludo se manda ya; si no entra, queda en OP_WRITE
+    struct selector_key connection_key = { .s = key->s, .fd = client_fd, .data = connection };
+    if (flush_output(&connection_key)) {
+        serve_requests(&connection_key);   // nada que atender todavía: pasa a OP_READ
+    }
 }
 
 /**
@@ -292,29 +338,11 @@ void mgmt_timeout_sweep(fd_selector selector) {
     }
 }
 
-/** envía lo que haya en el buffer de salida, puede mandar solo una parte */
+/** el resto de una respuesta que no entró al mandarla desde serve_requests */
 static void mgmt_write(struct selector_key *key) {
-    struct management_connection *connection = connection_of(key);
-    size_t pending;
-    uint8_t *to_send = buffer_read_ptr(&connection->output, &pending);
-
-    const ssize_t sent = send(key->fd, to_send, pending, MSG_NOSIGNAL);
-    if (sent == -1) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            return;          // se reintenta en la próxima vuelta del selector
-        }
-        end_connection(key); // EPIPE, ECONNRESET...: la conexión murió (>_<)
-        return;
-    }
-    buffer_read_adv(&connection->output, sent);
-
-    if (!buffer_can_read(&connection->output)) {
-        if (connection->close_after_reply) {
-            end_connection(key); // QUIT o se alcanzó un límite de errores, termina la conexión
-            return;
-        }
+    if (flush_output(key)) {
         // se envió toda la respuesta, sigue con el próximo pedido
-        serve_next_request(key);
+        serve_requests(key);
     }
 }
 
@@ -338,7 +366,7 @@ static void mgmt_read(struct selector_key *key) {
     }
     connection->last_activity = now_ms();
     buffer_write_adv(&connection->input, received);
-    serve_next_request(key);
+    serve_requests(key);
 }
 
 /** el selector lo llama al des-registrar el fd, también al apagar el servidor */

@@ -399,11 +399,13 @@ unsigned request_write_init(const unsigned state, struct selector_key *key) {
         return ERROR;
     }
 
+    (void) state;
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
     if (s->origin_fd != -1) {
         selector_set_interest(key->s, s->origin_fd, OP_NOOP);
     }
-    return state;
+    // se intenta mandar ya: si entra todo, no hace falta esperar al selector
+    return request_write(key);
 }
 
 /**
@@ -445,7 +447,8 @@ unsigned request_write(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     const enum socks5_reply reply = s->client.request.reply;
 
-    if (buffer_send(key->fd, &s->to_client, NULL) == IO_ERROR) {
+    // por s->client_fd y no key->fd: desde request_write_init el evento puede ser del origen
+    if (buffer_send(s->client_fd, &s->to_client, NULL) == IO_ERROR) {
         return ERROR;
     }
     if (buffer_can_read(&s->to_client)) {

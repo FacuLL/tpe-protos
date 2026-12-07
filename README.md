@@ -63,9 +63,9 @@ Por defecto se compila con `-O2` y sin símbolos de depuración. Al cambiar entr
 |---|---|---|
 | `-h` | Imprime la ayuda y termina. | |
 | `-a <user>:<pass>` | Administrador del servicio de management (hasta 10). Son una lista aparte de los usuarios del proxy. | |
-| `-l <addr>` | Dirección donde escucha el proxy SOCKS. | `0.0.0.0` |
+| `-l <addr>` | Dirección donde escucha el proxy SOCKS. Con `-l ::` acepta IPv4 e IPv6 en un solo socket. | `0.0.0.0` y `::` |
 | `-p <port>` | Puerto del proxy SOCKS. | `1080` |
-| `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` |
+| `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` y `::1` |
 | `-P <port>` | Puerto del servicio de management. | `8080` |
 | `-u <user>:<pass>` | Usuario habilitado para usar el proxy (hasta 10). | |
 | `-N` | Deshabilita los disectores de credenciales. | habilitados |

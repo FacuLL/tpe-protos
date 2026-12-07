@@ -37,8 +37,12 @@ make server     # solo el servidor
 make client     # solo el cliente
 make test       # compila y corre los tests unitarios
 make clean      # borra los artefactos generados
+make DEBUG=1    # compila con -g -O0 (para gdb/valgrind)
 make SANITIZE=1 # compila con AddressSanitizer + UBSan
 ```
+
+Por defecto se compila con `-O2` y sin símbolos de depuración. Al cambiar entre
+`DEBUG`, `SANITIZE` y el modo por defecto hay que hacer `make clean` antes.
 
 ## Artefactos generados
 

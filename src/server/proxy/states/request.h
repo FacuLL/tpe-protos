@@ -40,6 +40,11 @@ void     request_read_close(const unsigned state, struct selector_key *key);
 /* REQUEST_RESOLV: resolución de nombres en otro hilo (getaddrinfo) */
 unsigned request_resolv_init(const unsigned state, struct selector_key *key);
 unsigned request_resolv_done(struct selector_key *key);
+/**
+ * venció el plazo resolviendo: el pedido ya llegó completo, así que en lugar de
+ * cerrar se responde SOCKS5_REPLY_HOST_UNREACHABLE (0x04)
+ */
+unsigned request_resolv_timeout(struct selector_key *key);
 
 struct socks5_connection_data;
 /**
@@ -51,6 +56,11 @@ void     request_resolv_abandon(struct socks5_connection_data *s);
 /* REQUEST_CONNECTING: connect no bloqueante, probando cada dirección */
 unsigned request_connecting_init(const unsigned state, struct selector_key *key);
 unsigned request_connecting     (struct selector_key *key);
+/**
+ * venció el plazo esperando el connect: cierra el intento en curso y, en lugar de
+ * cerrar, responde SOCKS5_REPLY_TTL_EXPIRED (0x06), como ante un ETIMEDOUT
+ */
+unsigned request_connecting_timeout(struct selector_key *key);
 
 /* REQUEST_WRITE: envía la respuesta al pedido */
 unsigned request_write_init(const unsigned state, struct selector_key *key);

@@ -213,6 +213,15 @@ unsigned request_resolv_done(struct selector_key *key) {
     return REQUEST_CONNECTING;
 }
 
+unsigned request_resolv_timeout(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    // el hilo no se puede cancelar: libera su trabajo cuando getaddrinfo vuelva
+    request_resolv_abandon(s);
+    // como cualquier otra falla al resolver (ver request_resolv_done)
+    s->client.request.reply = SOCKS5_REPLY_HOST_UNREACHABLE;
+    return REQUEST_WRITE;
+}
+
 void request_resolv_abandon(struct socks5_connection_data *s) {
     struct resolv_job *job = s->resolv_job;
     if (job == NULL) {
@@ -363,6 +372,13 @@ unsigned request_connecting(struct selector_key *key) {
         }
     }
     d->reply = errno_to_socks5_reply(err);
+    return REQUEST_WRITE;
+}
+
+unsigned request_connecting_timeout(struct selector_key *key) {
+    close_origin(key);
+    // el origen nunca contestó: lo mismo que un connect que falla con ETIMEDOUT
+    ATTACHMENT(key)->client.request.reply = errno_to_socks5_reply(ETIMEDOUT);
     return REQUEST_WRITE;
 }
 

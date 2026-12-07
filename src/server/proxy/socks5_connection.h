@@ -78,7 +78,7 @@ struct socks5_connection_data {
     /** resolución en curso (solo en REQUEST_RESOLV); ver request_resolv_abandon */
     struct resolv_job *resolv_job;
 
-    /** usuario autenticado ("" si no hubo autenticación); sobrevive a la etapa auth */
+    /** usuario autenticado sobrevive a la etapa auth */
     char username[SOCKS5_AUTH_MAX_LEN + 1];
 
     /** maquinas de estados */
@@ -106,6 +106,11 @@ struct socks5_connection_data {
     uint64_t accepted_at;
     /** último evento de I/O (milisegundos de CLOCK_MONOTONIC): inactividad en COPY */
     uint64_t last_activity;
+    /**
+     * ya venció un plazo y el estado siguió (on_timeout) en lugar de cerrar: tiene
+     * SOCKS5_TIMEOUT_GRACE_MS más y, si vuelve a vencer, se cierra sin consultarlo
+     */
+    bool     timed_out;
 
     /** lista de conexiones vivas, para recorrerlas en socksv5_timeout_sweep */
     struct socks5_connection_data *prev, *next;

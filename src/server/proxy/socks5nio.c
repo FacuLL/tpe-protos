@@ -26,6 +26,12 @@
  * retiene la conexión para siempre sin terminar el handshake (slowloris).
  */
 #define SOCKS5_HANDSHAKE_TIMEOUT_MS (30 * 1000)
+/**
+ * al vencer un plazo, un estado con on_timeout puede seguir en lugar de cerrar
+ * (p. ej. esperando al origen se le responde un error al cliente). Margen que
+ * tiene para terminar: si vuelve a vencer, se cierra.
+ */
+#define SOCKS5_TIMEOUT_GRACE_MS     (5 * 1000)
 /** máximo sin tráfico en COPY */
 #define SOCKS5_IDLE_TIMEOUT_MS      (300 * 1000)
 /** cada cuánto se recorre la lista de conexiones buscando vencidas */
@@ -88,11 +94,13 @@ static const struct state_definition socks5_states[] = {
         .state          = REQUEST_RESOLV,
         .on_arrival     = request_resolv_init,
         .on_block_ready = request_resolv_done,
+        .on_timeout     = request_resolv_timeout,
     },
     {
         .state          = REQUEST_CONNECTING,
         .on_arrival     = request_connecting_init,
         .on_write_ready = request_connecting,
+        .on_timeout     = request_connecting_timeout,
     },
     {
         .state          = REQUEST_WRITE,
@@ -272,13 +280,24 @@ socksv5_timeout_sweep(fd_selector s) {
     struct socks5_connection_data *next;
     for (struct socks5_connection_data *c = connections; c != NULL; c = next) {
         next = c->next;   // socksv5_done puede liberar `c'
-        const bool expired = stm_state(&c->stm) == COPY
-                           ? now - c->last_activity >= SOCKS5_IDLE_TIMEOUT_MS
-                           : now - c->accepted_at   >= SOCKS5_HANDSHAKE_TIMEOUT_MS;
-        if (expired) {
-            struct selector_key key = { .s = s, .fd = c->client_fd, .data = c };
-            socksv5_done(&key);
+        const bool     in_copy = stm_state(&c->stm) == COPY;
+        const uint64_t since   = in_copy ? c->last_activity : c->accepted_at;
+        const uint64_t limit   = in_copy ? SOCKS5_IDLE_TIMEOUT_MS
+                               : SOCKS5_HANDSHAKE_TIMEOUT_MS + (c->timed_out ? SOCKS5_TIMEOUT_GRACE_MS : 0);
+        if (now - since < limit) {
+            continue;
         }
+
+        struct selector_key key = { .s = s, .fd = c->client_fd, .data = c };
+        if (!c->timed_out) {
+            // cada estado decide (on_timeout); los que no lo definen van a ERROR
+            c->timed_out = true;
+            const unsigned st = stm_handler_timeout(&c->stm, &key, ERROR);
+            if (st != ERROR && st != DONE) {
+                continue;
+            }
+        }
+        socksv5_done(&key);
     }
 }
 

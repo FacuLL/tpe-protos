@@ -58,7 +58,18 @@ static int spare_fd = -1;
 static size_t max_connections  = 0;
 static size_t open_connections = 0;
 
+/**
+ * sockets pasivos SOCKS (socksv5_set_listeners; el array es de quien llama).
+ * Con el tope lleno se deja de leerlos (OP_NOOP): las conexiones nuevas
+ * esperan en el backlog de listen() y se aceptan cuando se libera lugar.
+ */
+static fd_selector listener_selector = NULL;
+static const int  *listener_fds      = NULL;
+static size_t      listener_count    = 0;
+static bool        accepting         = true;
+
 static struct socks5_connection_data *socks_new(int client_fd);
+static void set_accepting(bool on);
 static void socks_destroy(struct socks5_connection_data *data);
 
 static const struct state_definition socks5_states[] = {
@@ -208,6 +219,12 @@ socksv5_passive_accept(struct selector_key *key) {
     socklen_t client_addr_len = sizeof(client_addr);
     struct socks5_connection_data *data = NULL;
 
+    if (open_connections >= max_connections) {
+        // no debería pasar (con el tope lleno no se lee el socket pasivo), pero
+        // si pasa la conexión se deja en el backlog en vez de aceptarla
+        set_accepting(false);
+        return;
+    }
     const int client = accept(key->fd, (struct sockaddr *) &client_addr, &client_addr_len);
     if (client == -1) {
         if ((errno == EMFILE || errno == ENFILE) && spare_fd != -1) {
@@ -221,13 +238,6 @@ socksv5_passive_accept(struct selector_key *key) {
             }
             spare_fd = open("/dev/null", O_RDONLY);
         }
-        return;
-    }
-    if (open_connections >= max_connections) {
-        // lleno: se acepta solo para sacarla del backlog (si no, pselect avisa
-        // en cada vuelta) y se cierra. Así toda conexión aceptada tiene
-        // garantizado su fd hacia el origen.
-        close(client);
         return;
     }
     if (selector_fd_set_nio(client) == -1) {
@@ -301,6 +311,31 @@ socksv5_timeout_sweep(fd_selector s) {
     }
 }
 
+void
+socksv5_set_listeners(fd_selector s, const int *fds, const size_t count) {
+    listener_selector = s;
+    listener_fds      = fds;
+    listener_count    = count;
+    for (size_t i = 0; i < count && !accepting; i++) {
+        selector_set_interest(s, fds[i], OP_NOOP);
+    }
+}
+
+/**
+ * prende o apaga la lectura de los sockets pasivos: apagada, el kernel
+ * encola las conexiones nuevas en el backlog hasta que se libere lugar
+ */
+static void
+set_accepting(const bool on) {
+    if (on == accepting) {
+        return;
+    }
+    accepting = on;
+    for (size_t i = 0; i < listener_count; i++) {
+        selector_set_interest(listener_selector, listener_fds[i], on ? OP_READ : OP_NOOP);
+    }
+}
+
 size_t
 socksv5_open_connections(void) {
     return open_connections;
@@ -349,6 +384,9 @@ socks_new(const int client_fd) {
     }
     connections = data;
     open_connections++;
+    if (open_connections >= max_connections) {
+        set_accepting(false);   // tope lleno: las nuevas esperan en el backlog
+    }
 
     // balanceado con metrics_connection_closed en socks_destroy
     metrics_connection_opened();
@@ -376,6 +414,9 @@ socks_destroy(struct socks5_connection_data *data) {
         data->next->prev = data->prev;
     }
     open_connections--;
+    if (open_connections < max_connections) {
+        set_accepting(true);
+    }
 
     if (data->origin_resolution != NULL) {
         freeaddrinfo(data->origin_resolution);

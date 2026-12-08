@@ -33,11 +33,11 @@
 #define LISTEN_BACKLOG    SOMAXCONN
 #define SELECTOR_INITIAL  1024
 #define SELECT_TIMEOUT_S  1     /* también marca cada cuánto se revisan los timeouts */
-#define MIN_CONNECTIONS   500   /* conexiones simultáneas que pide el enunciado */
+#define MIN_CONNECTIONS   500   // Salta warning si no se soportan como minimo esta cantidad
 /* sin -l / -L se escucha en una dirección IPv4 y otra IPv6: hasta 2 sockets por servicio */
 #define MAX_LISTENERS     2
 
-/** sockets pasivos de un servicio (SOCKS o management) */
+/** sockets pasivos de un servicio */
 struct listeners {
     int    fds[MAX_LISTENERS];
     size_t count;
@@ -291,6 +291,8 @@ main(const int argc, char **argv) {
         err_msg = "registering SOCKS fd";
         goto finally;
     }
+    // con el tope de conexiones lleno, socks5nio deja de leerlos (backlog)
+    socksv5_set_listeners(selector, socks.fds, socks.count);
 
     const struct fd_handler mgmt_handler = {
         .handle_read  = mgmt_passive_accept,
@@ -318,6 +320,7 @@ main(const int argc, char **argv) {
             // cierre ordenado: sin conexiones nuevas, las abiertas siguen hasta terminar
             // (los plazos del handshake y de inactividad siguen valiendo)
             draining = true;
+            socksv5_set_listeners(selector, NULL, 0);
             stop_listeners(selector, &socks);
             stop_listeners(selector, &mgmt);
             // por stderr: stdout es el registro de accesos
@@ -344,6 +347,7 @@ finally:
         ret = 1;
     }
 
+    socksv5_set_listeners(NULL, NULL, 0);   // el selector deja de existir
     if (selector != NULL) {
         selector_destroy(selector);
     }

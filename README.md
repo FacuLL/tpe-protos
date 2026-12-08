@@ -81,6 +81,11 @@ curl --socks5-hostname juan:1234@127.0.0.1:1080 http://www.itba.edu.ar/
 El registro de accesos se escribe en la salida estándar (una línea por
 evento, campos separados por TAB); ver la sección 2 del informe.
 
+Para terminar el servidor, `SIGINT` (Ctrl+C) o `SIGTERM`. Con la primera señal deja
+de aceptar conexiones nuevas (SOCKS y management) y termina cuando se cierran
+las que están abiertas: una descarga en curso termina normalmente. Una
+segunda señal corta todas las conexiones y termina en el momento.
+
 ### Cliente de management
 
 `bobi` habla BOBI-P (*Back-Office Bridge Interface Protocol*), el protocolo de

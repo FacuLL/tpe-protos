@@ -301,6 +301,11 @@ socksv5_timeout_sweep(fd_selector s) {
     }
 }
 
+size_t
+socksv5_open_connections(void) {
+    return open_connections;
+}
+
 void
 socksv5_pool_destroy(void) {
     if (spare_fd != -1) {

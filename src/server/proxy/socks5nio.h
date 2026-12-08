@@ -32,6 +32,9 @@ void socksv5_passive_accept(struct selector_key *key);
  */
 void socksv5_timeout_sweep(fd_selector s);
 
+/** cuántas conexiones SOCKS están abiertas (en cualquier etapa) */
+size_t socksv5_open_connections(void);
+
 /** libera los recursos globales (pool de conexiones) al terminar */
 void socksv5_pool_destroy(void);
 

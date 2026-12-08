@@ -43,12 +43,20 @@ struct listeners {
     size_t count;
 };
 
-static volatile sig_atomic_t done = false;
+/**
+ * SIGTERM/SIGINT. La primera pide un cierre ordenado: no se aceptan conexiones
+ * nuevas y se termina cuando las abiertas terminan solas. La segunda corta todo.
+ */
+static volatile sig_atomic_t stop_requested  = false;
+static volatile sig_atomic_t force_requested = false;
 
 static void
 sigterm_handler(const int signal) {
     (void) signal;
-    done = true;
+    if (stop_requested) {
+        force_requested = true;
+    }
+    stop_requested = true;
 }
 
 /**
@@ -177,10 +185,20 @@ register_listeners(fd_selector selector, const struct listeners *listeners,
 }
 
 static void
-close_listeners(const struct listeners *listeners) {
+close_listeners(struct listeners *listeners) {
     for (size_t i = 0; i < listeners->count; i++) {
         close(listeners->fds[i]);
     }
+    listeners->count = 0;
+}
+
+/** deja de aceptar conexiones de un servicio: saca sus sockets pasivos del selector y los cierra */
+static void
+stop_listeners(fd_selector selector, struct listeners *listeners) {
+    for (size_t i = 0; i < listeners->count; i++) {
+        selector_unregister_fd(selector, listeners->fds[i]);
+    }
+    close_listeners(listeners);
 }
 
 int
@@ -210,10 +228,11 @@ main(const int argc, char **argv) {
     }
     mgmt_init(&args);
 
-    // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
-    // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
-    signal(SIGTERM, sigterm_handler);
-    signal(SIGINT,  sigterm_handler);
+    // SIGTERM/SIGINT: la primera cierra ordenadamente (espera las conexiones abiertas), la segunda corta todo.
+    struct sigaction stop_action = { .sa_handler = sigterm_handler };
+    sigemptyset(&stop_action.sa_mask);
+    sigaction(SIGTERM, &stop_action, NULL);
+    sigaction(SIGINT,  &stop_action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
     // sin -l: todas las interfaces, IPv4 e IPv6
@@ -284,7 +303,8 @@ main(const int argc, char **argv) {
         goto finally;
     }
 
-    while (!done) {
+    bool draining = false;
+    while (!force_requested) {
         err_msg = NULL;
         ss = selector_select(selector);
         if (ss != SELECTOR_SUCCESS) {
@@ -293,8 +313,26 @@ main(const int argc, char **argv) {
         }
         socksv5_timeout_sweep(selector);
         mgmt_timeout_sweep(selector);
+
+        if (stop_requested && !draining) {
+            // cierre ordenado: sin conexiones nuevas, las abiertas siguen hasta terminar
+            // (los plazos del handshake y de inactividad siguen valiendo)
+            draining = true;
+            stop_listeners(selector, &socks);
+            stop_listeners(selector, &mgmt);
+            // por stderr: stdout es el registro de accesos
+            const size_t active = socksv5_open_connections();
+            if (active > 0) {
+                fprintf(stderr, "Signal received, not accepting new connections. Waiting for %zu "
+                                "active connections to finish (Ctrl+C again to force)\n", active);
+            }
+        }
+        if (draining && socksv5_open_connections() == 0) {
+            break;
+        }
     }
-    fprintf(stdout, "Signal received, cleaning up and exiting\n");
+    fprintf(stderr, force_requested ? "Forced shutdown, cleaning up and exiting\n"
+                                    : "Signal received, no active connections left. Cleaning up and exiting\n");
 
 finally:
     if (ss != SELECTOR_SUCCESS) {

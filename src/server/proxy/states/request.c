@@ -191,6 +191,7 @@ unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
         d->reply = SOCKS5_REPLY_GENERAL_FAILURE;
         return REQUEST_WRITE;
     }
+    s->accepted_at = now_ms();   // el DNS no hereda lo que tardó el cliente en el handshake
     return state;
 }
 

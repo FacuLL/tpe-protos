@@ -146,7 +146,7 @@ parse_args(const int argc, char** argv, struct socks5args* args)
             version();
             exit(0);
         default:
-            fprintf(stderr, "unknown argument %d.\n", c);
+            fprintf(stderr, "unknown argument %d.\n", c); // Renzo "el chispita" cariseo y sus secuaces 🥚
             exit(1);
         }
     }

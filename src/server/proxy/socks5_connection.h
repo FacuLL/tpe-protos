@@ -102,7 +102,8 @@ struct socks5_connection_data {
     /** cantidad de fds registrados en el selector que apuntan a esta estructura */
     unsigned references;
 
-    /** momento del accept (milisegundos de CLOCK_MONOTONIC): plazo del handshake */
+    /** momento del accept (milisegundos de CLOCK_MONOTONIC): plazo del handshake;
+     *  se reinicia con cada intento de connect, así cada IP tiene su plazo */
     uint64_t accepted_at;
     /** último evento de I/O (milisegundos de CLOCK_MONOTONIC): inactividad en COPY */
     uint64_t last_activity;
@@ -123,5 +124,8 @@ struct socks5_connection_data {
  * Definido en socks5nio.c; los estados lo usan para registrar origin_fd.
  */
 extern const struct fd_handler socks5_handler;
+
+/** milisegundos de CLOCK_MONOTONIC; definido en socks5nio.c */
+uint64_t now_ms(void);
 
 #endif

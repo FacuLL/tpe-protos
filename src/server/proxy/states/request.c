@@ -264,7 +264,9 @@ static int start_connect(struct selector_key *key, const struct sockaddr *addr, 
         err = ENOMEM;   // sin lugar en el selector: no es culpa del destino
         goto fail;
     }
-    s->origin_fd = fd;
+    s->origin_fd   = fd;
+    s->accepted_at = now_ms();   // cada IP arranca con el plazo completo
+    s->timed_out   = false;
     s->references++;   // se libera al desregistrar origin_fd (socksv5_close)
     return 0;
 
@@ -376,9 +378,15 @@ unsigned request_connecting(struct selector_key *key) {
 }
 
 unsigned request_connecting_timeout(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
     close_origin(key);
     // el origen nunca contestó: lo mismo que un connect que falla con ETIMEDOUT
-    ATTACHMENT(key)->client.request.reply = errno_to_socks5_reply(ETIMEDOUT);
+    int err = ETIMEDOUT;
+    if (s->origin_resolution != NULL && (s->orig.conn.current = s->orig.conn.current->ai_next) != NULL
+        && (err = try_connect(key, ETIMEDOUT)) == 0) {
+        return REQUEST_CONNECTING;   // siguiente IP, con plazo nuevo
+    }
+    s->client.request.reply = errno_to_socks5_reply(err);
     return REQUEST_WRITE;
 }
 

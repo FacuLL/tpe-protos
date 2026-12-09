@@ -147,7 +147,7 @@ const struct fd_handler socks5_handler = {
  * milisegundos de CLOCK_MONOTONIC (no salta si cambia la hora del sistema).
  * Con segundos enteros el plazo efectivo quedaba hasta 1 s más corto.
  */
-static uint64_t
+uint64_t
 now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

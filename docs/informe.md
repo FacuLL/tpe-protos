@@ -82,7 +82,8 @@ falsas en el registro.
   altas, bajas y cambios de contraseña sin reiniciar. Nombre y contraseña de 1
   a 255 caracteres imprimibles (límite de RFC 1929); el nombre no admite `:`.
 - Configuración: tamaño de los buffers de I/O por conexión (entre 512 B y
-  1 MiB, por defecto 4 KiB) y disectores de credenciales on/off.
+  1 MiB, por defecto 4 KiB). Los disectores de credenciales on/off son de la
+  2ª entrega: hasta entonces `SET DISSECTORS` responde `-ERR UNSUPPORTED`.
 - Los cambios aplican a las conexiones **nuevas**; las abiertas conservan los
   valores con que se crearon (incluido un usuario ya autenticado al que se da
   de baja).

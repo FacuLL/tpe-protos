@@ -183,7 +183,6 @@ static void command_config(struct management_connection *connection, const struc
     const struct server_config *config = config_get();
     output_append(connection, "+OK\r\n");
     output_append_format(connection, "io_buffer_size %zu\r\n", config->io_buffer_size);
-    output_append_format(connection, "dissectors %s\r\n", config->disectors_enabled ? "on" : "off");
     output_append(connection, ".\r\n");
 }
 
@@ -214,16 +213,17 @@ static void set_buffer(struct management_connection *connection, const char *val
     output_append(connection, "+OK\r\n");
 }
 
+/**
+ * el disector POP3 es de la 2ª entrega: hasta que exista, el comando se valida
+ * pero responde UNSUPPORTED en vez de un +OK que no cambia nada. No cuenta como
+ * error del cliente
+ */
 static void set_dissectors(struct management_connection *connection, const char *value) {
-    if (strcasecmp(value, "ON") == 0) {
-        config_set_disectors_enabled(true);
-    } else if (strcasecmp(value, "OFF") == 0) {
-        config_set_disectors_enabled(false);
-    } else {
+    if (strcasecmp(value, "ON") != 0 && strcasecmp(value, "OFF") != 0) {
         reply_client_error(connection, "-ERR SYNTAX expected ON or OFF\r\n");
         return;
     }
-    output_append(connection, "+OK\r\n");
+    output_append(connection, "-ERR UNSUPPORTED credential dissectors are not implemented yet\r\n");
 }
 
 /** SET tiene dos argumentos: qué se cambia (BUFFER o DISSECTORS) y el valor nuevo */

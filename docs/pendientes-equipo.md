@@ -38,7 +38,10 @@
 
 - **Disector POP3:** reportar cada par usuario/contraseña con
   `log_credentials(user, client, dest_host, dest_port, "POP3", username,
-  password)` y solo si `config_get()->disectors_enabled`.
+  password)` y solo si `config_get()->disectors_enabled`. Al terminarlo, en
+  `mgmt_commands.c` hacer que `SET DISSECTORS` vuelva a cambiar el flag y
+  responda `+OK` (hoy responde `-ERR UNSUPPORTED`), y que `CONFIG` vuelva a
+  listar `dissectors on|off`.
 
 ## Todos
 

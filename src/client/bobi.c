@@ -75,6 +75,7 @@ static const struct error_message error_messages[] = {
     { "FULL",      "no hay lugar para más usuarios" },
     { "INVALID",   "nombre o clave no permitidos: de 1 a 255 caracteres ASCII visibles, sin espacios, y el nombre sin ':'" },
     { "RANGE",     "valor fuera de rango: el buffer va de 512 a 1048576 bytes" },
+    { "UNSUPPORTED", "el servidor todavía no implementa esa opción" },
 };
 
 static void print_server_error(const struct reply *reply) {
@@ -387,10 +388,6 @@ static void print_config_line(const char *line, void *data) {
     (void) data;
     if (strncmp(line, "io_buffer_size ", 15) == 0) {
         printf("Buffer de E/S de las conexiones nuevas: %s bytes\n", line + 15);
-    } else if (strcmp(line, "dissectors on") == 0) {
-        printf("Disectores de credenciales POP3: prendidos\n");
-    } else if (strcmp(line, "dissectors off") == 0) {
-        printf("Disectores de credenciales POP3: apagados\n");
     } else {
         printf("%s\n", line);
     }
@@ -523,7 +520,7 @@ static void print_usage(FILE *output) {
         "  %-30s %s\n"
         "\n"
         "El buffer va de 512 a 1048576 bytes.\n"
-        "\n", "set dissectors on|off", "prende o apaga los disectores de POP3");
+        "\n", "set dissectors on|off", "prende o apaga los disectores de POP3 (2ª entrega)");
     fprintf(output,
         "Códigos de salida:\n"
         "  0  el comando se aplicó\n"

@@ -68,7 +68,7 @@ Por defecto se compila con `-O2` y sin símbolos de depuración. Al cambiar entr
 | `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` y `::1` |
 | `-P <port>` | Puerto del servicio de management. | `8080` |
 | `-u <user>:<pass>` | Usuario habilitado para usar el proxy (hasta 10). | |
-| `-N` | Deshabilita los disectores de credenciales. | habilitados |
+| `-N` | Deshabilita los disectores de credenciales (2ª entrega; hoy no tiene efecto). | habilitados |
 | `-v` | Imprime la versión y termina. | |
 
 Ejemplo:
@@ -109,7 +109,7 @@ manda el comando, muestra la respuesta y se desconecta.
 | `passwd <user> <pass>` | Cambia la clave de un usuario. Rige desde su próxima autenticación. |
 | `config` | Configuración vigente. |
 | `set buffer <bytes>` | Tamaño del buffer de E/S de las conexiones nuevas (512 a 1048576). |
-| `set dissectors on\|off` | Prende o apaga los disectores de credenciales. |
+| `set dissectors on\|off` | Prende o apaga los disectores de credenciales. Hasta la 2ª entrega el servidor responde `UNSUPPORTED`. |
 
 Ejemplo:
 

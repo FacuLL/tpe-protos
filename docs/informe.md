@@ -162,21 +162,25 @@ Descartamos un modo interactivo porque era bastante más código, el enunciado n
 
 #### 2.2.2 Métricas
 
-Volátiles (se reinician con el servidor), expuestas por management:
+El servidor lleva contadores de su funcionamiento, que se consultan por management con el comando `METRICS` (desde el cliente, `bobi metrics`). Son volátiles: viven en memoria y se reinician con el servidor. Todos son globales; no hay métricas por usuario.
 
 | Métrica | Descripción |
-|---|---|
+| --- | --- |
 | `start_time` | momento de arranque (permite calcular el uptime) |
 | `historic_connections` | conexiones SOCKS aceptadas desde el arranque |
 | `current_connections` | conexiones SOCKS abiertas ahora |
 | `max_concurrent_connections` | máximo de conexiones simultáneas alcanzado |
 | `bytes_client_to_origin` | bytes enviados por los clientes hacia los destinos |
 | `bytes_origin_to_client` | bytes recibidos de los destinos hacia los clientes |
-| `replies[0..8]` | respuestas enviadas por cada código REP de RFC 1928 (`replies[0]` son éxitos) |
+| `reply_succeeded`, `reply_general_failure`, …, `reply_address_not_supported` | respuestas enviadas a los pedidos SOCKS, una por cada código REP de RFC 1928 (0x00 a 0x08) |
 | `auth_failures` | intentos de autenticación fallidos |
 | `log_lines_dropped` | líneas del registro descartadas por tener la cola llena |
 
-Los valores derivados (bytes totales, tasa de error, uptime) se calculan al mostrarlos y no se almacenan, para no duplicar estado.
+Cada contador lo actualiza el proxy en el momento en que ocurre el evento: al aceptar y cerrar una conexión, al copiar datos en cada sentido, al enviar la respuesta a un pedido, cuando falla una autenticación y cuando el logger descarta una línea. Como todo corre en el hilo del selector, no hace falta sincronizarlos.
+
+Las respuestas se cuentan por código en lugar de con un único contador de fallos, para poder distinguir, por ejemplo, un destino que rechaza la conexión de un nombre que no resuelve.
+
+`METRICS` responde una línea `nombre valor` por métrica, con los valores crudos. Los valores derivados (uptime, bytes totales, porcentaje de pedidos fallidos) no se guardan: los calcula `bobi` al mostrarlos (ver el ejemplo en la sección 10). Así el servidor no duplica estado, y quien quiera procesar las métricas con un script recibe los números sin formatear.
 
 #### 2.2.3 Registro de accesos
 
@@ -292,6 +296,7 @@ Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alre
 
 - Solo se implementa el comando CONNECT. BIND y UDP ASSOCIATE se responden como no soportados, así que no se pueden usar a través del proxy aplicaciones que reciban conexiones entrantes o usen UDP, como DNS o algunos juegos y servicios de voz.
 - El único método de autenticación aceptado es usuario y contraseña. Un cliente que no ofrezca ese método no puede conectarse.
+- `METRICS` no recibe argumentos: siempre devuelve todas las métricas y no se puede pedir una sola. Para ver una en particular hay que filtrar la salida, por ejemplo con `bobi … metrics | grep "máximo simultáneas"`.
 
 ### 4.7 Seguridad
 

@@ -157,9 +157,10 @@ open_listeners(const char *service, const char *addr, const char *default_v4,
             continue;
         }
         listeners->fds[listeners->count++] = fd;
-        // las IPv6 van entre corchetes: "[::]:1080" y no ":::1080"
+        // las IPv6 van entre corchetes: "[::]:1080" y no ":::1080".
+        // Por stderr, como todos los mensajes del servidor: stdout es el registro de accesos
         const bool ipv6 = strchr(addrs[i], ':') != NULL;
-        fprintf(stdout, "%s listening on %s%s%s:%hu\n", service,
+        fprintf(stderr, "%s listening on %s%s%s:%hu\n", service,
                 ipv6 ? "[" : "", addrs[i], ipv6 ? "]" : "", port);
     }
 
@@ -243,7 +244,7 @@ main(const int argc, char **argv) {
 
     // el tope de conexiones sale del límite de fds que el sistema le dio al proceso
     const size_t max_connections = socksv5_init();
-    fprintf(stdout, "Accepting up to %zu concurrent connections\n", max_connections);
+    fprintf(stderr, "Accepting up to %zu concurrent connections\n", max_connections);
     if (max_connections < MIN_CONNECTIONS) {
         fprintf(stderr, "warning: fd limit too low for %d connections (raise it with ulimit -n)\n",
                 MIN_CONNECTIONS);

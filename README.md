@@ -16,7 +16,6 @@ Escrito en C con sockets no bloqueantes multiplexados en un único hilo.
 | Utilidades de la cátedra | `src/utils/` (buffer, selector, stm, parser, netutils, args) |
 | Tests unitarios | `test/` |
 | Pruebas de stress | [`stress/`](stress/README.md) |
-| Coordinación entre módulos | [`docs/pendientes-equipo.md`](docs/pendientes-equipo.md) |
 | Makefile | `Makefile` (raíz) |
 
 ## Requisitos
@@ -81,7 +80,9 @@ curl --socks5-hostname juan:1234@127.0.0.1:1080 http://www.itba.edu.ar/
 ```
 
 El registro de accesos se escribe en la salida estándar (una línea por
-evento, campos separados por TAB); ver la sección 2 del informe.
+evento, campos separados por TAB); ver la sección 2 del informe. Los mensajes
+del servidor (arranque, avisos y cierre) van por la salida de error, así que
+`./bin/socks5d … > accesos.log` deja en el archivo solo el registro.
 
 Para terminar el servidor, `SIGINT` (Ctrl+C) o `SIGTERM`. Con la primera señal deja
 de aceptar conexiones nuevas (SOCKS y management) y termina cuando se cierran

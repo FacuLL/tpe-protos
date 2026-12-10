@@ -18,7 +18,7 @@
 
 ### 2.1 Servidor proxy SOCKSv5
 
-Se llevó a cabo una implementación en C (C11) de servidor proxy según lo establecido por el protocolo SOCKS5 (RFC 1928) que soporta: 
+Se llevó a cabo una implementación en C (C11) de servidor proxy según lo establecido por el protocolo SOCKS5 (RFC 1928) que soporta:
 - Conexiones salientes a servicios TCP en IPv4 e IPv6.
 - Autentificación por usuario y contraseña (RFC 1929).
 - Resolución de nombres de dominio.
@@ -43,7 +43,7 @@ El REQUEST suma dos estados intermedios, la resolución del nombre y la conexió
 
 Todos los mensajes que el servidor recibe durante la negociación son binarios, y las lecturas sobre sockets no bloqueantes pueden devolver un mensaje fragmentado de forma arbitraria, por lo que el parseo debe tolerar lecturas parciales. Se evaluaron tres alternativas:
 - Usar el motor de parsers provisto por la cátedra (parser.c), basado en una tabla de transiciones en la que la decisión depende únicamente del estado actual y del byte recibido. Ese modelo funciona bien para campos de longitud fija o delimitados por un terminador, como en protocolos de texto, pero no puede expresar los campos con prefijo de longitud variable (NMETHODS, ULEN/PLEN y la longitud del FQDN) pues no tiene memoria para recordar cuántos bytes restan.
-- Acumular bytes en el buffer de lectura hasta tener el mensaje completo y validarlo de una vez, posible porque los mensajes están acotados. Es simple, pero acopla la corrección al tamaño del buffer y vuelve a recorrer los mismos bytes en cada lectura. 
+- Acumular bytes en el buffer de lectura hasta tener el mensaje completo y validarlo de una vez, posible porque los mensajes están acotados. Es simple, pero acopla la corrección al tamaño del buffer y vuelve a recorrer los mismos bytes en cada lectura.
 - Parsers escritos a mano que consumen la entrada byte a byte, implementados como máquinas de estados, donde se usa un switch sobre el campo que se está leyendo más los contadores necesarios para los campos de longitud variable. Aunque requiere más código, esta opción no usa memoria dinámica, tolera fragmentación sin depender del tamaño del buffer y consume exactamente los bytes del mensaje.
 
 Finalmente se optó por la tercera opción. Como cada parser tiene su propio módulo e interfaces, permitió dividir el trabajo más comodamente. Utilizar buffers internos con la libreria `buffer.h` (provista por la cátedra) permite consumir bytes en lote desde el buffer del socket, evitando el overhead masivo que se produciría por los context switch si se consume byte a byte de este último.
@@ -94,7 +94,7 @@ Los plazos no usan un temporizador por conexión. Las conexiones vivas se mantie
 
 #### 2.1.8 Tope de conexiones
 
-El límite más importante al que se expone el servidor es a la falta de file descriptors. El proceso se ve afectado por dos límites: el soft (dado por el limite que el sistema operativo le impone al proceso, normalmente modificable) y el hard limit (límite máximo de fds que el sistema operativo puede mantener). Además, el `select()` tiene un tope de 1024 fds que solo puede cambiarse antes de compilar. 
+El límite más importante al que se expone el servidor es a la falta de file descriptors. El proceso se ve afectado por dos límites: el soft (dado por el limite que el sistema operativo le impone al proceso, normalmente modificable) y el hard limit (límite máximo de fds que el sistema operativo puede mantener). Además, el `select()` tiene un tope de 1024 fds que solo puede cambiarse antes de compilar.
 
 Si no se maneja el tope, el `select()` entra en un loop y el CPU se queda siempre activo. Es por eso que al inicial el servidor se calcula la cantidad de file descriptors que el proceso puede abrir, y en base a eso se establece el límite. Se evaluó la posibilidad de ampliar el soft limit manualmente al iniciar el servidor, pero para simplificar la implementación y no ser invasivos con la configuración por defecto del sistema, decidimos adaptar el servidor al mismo, y no al revés.
 
@@ -176,13 +176,11 @@ Volátiles (se reinician con el servidor), expuestas por management:
 | `auth_failures` | intentos de autenticación fallidos |
 | `log_lines_dropped` | líneas del registro descartadas por tener la cola llena |
 
-Los valores derivados (bytes totales, tasa de error, uptime) se calculan al
-mostrarlos y no se almacenan, para no duplicar estado.
+Los valores derivados (bytes totales, tasa de error, uptime) se calculan al mostrarlos y no se almacenan, para no duplicar estado.
 
 #### 2.2.3 Registro de accesos
 
-Una línea por evento en la salida estándar, campos separados por TAB, hora en
-UTC (ISO 8601):
+Una línea por evento en la salida estándar, campos separados por TAB, hora en UTC (ISO 8601):
 
 ```
 2026-11-30T18:04:05Z  A  juan  192.168.0.5:51234  www.itba.edu.ar:443  00
@@ -197,19 +195,12 @@ UTC (ISO 8601):
 | 5 | destino pedido (FQDN o IP) y puerto |
 | 6 | código REP en hexadecimal |
 
-Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas
-estándar (`grep`, `cut`, `awk`). Los caracteres de control de los campos que
-vienen de la red se reemplazan por `?`, para que nadie pueda inyectar líneas
-falsas en el registro.
+Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas estándar (`grep`, `cut`, `awk`). Los caracteres de control de los campos que vienen de la red se reemplazan por `?`, para que nadie pueda inyectar líneas falsas en el registro.
 
 #### 2.2.4 Usuarios y configuración en tiempo de ejecución
 
-- Usuarios: hasta 128, en memoria. Se cargan con `-u` y management puede dar
-  altas, bajas y cambios de contraseña sin reiniciar. Nombre y contraseña de 1
-  a 255 caracteres imprimibles (límite de RFC 1929); el nombre no admite `:`.
-- Configuración: tamaño de los buffers de I/O por conexión (entre 512 B y
-  1 MiB, por defecto 4 KiB). Los disectores de credenciales on/off son de la
-  2ª entrega: hasta entonces `SET DISSECTORS` responde `-ERR UNSUPPORTED`.
+- Usuarios: hasta 128, en memoria. Se cargan con `-u` y management puede dar altas, bajas y cambios de contraseña sin reiniciar. Nombre y contraseña de 1 a 255 caracteres imprimibles (límite de RFC 1929); el nombre no admite `:`.
+- Configuración: tamaño de los buffers de I/O por conexión (entre 512 B y 1 MiB, por defecto 4 KiB). Los disectores de credenciales on/off son de la 2ª entrega: hasta entonces `SET DISSECTORS` responde `-ERR UNSUPPORTED`.
 - Desde cuándo rige cada cambio: ver la sección 9.
 
 ## 3. Problemas encontrados durante el diseño y la implementación
@@ -229,6 +220,14 @@ Sacar la resolución de nombres del hilo principal (ver 2.1.3) fue la decisión 
 ### 3.4 Plazos de desconexión
 
 Subestimamos este aspecto pues la primera versión no aplicaba plazos de desconexión en ciertas etapas. Un cliente malicioso podía retener conexiones indefinidamente, que al vencer un plazo el cliente no recibía ninguna explicación, y que una sola dirección del origen que no respondía consumía el tiempo de todas las demás. La versión final (ver 2.1.7) es el resultado de varias iteraciones.
+
+### 3.5 Pipelining en management
+
+Si un cliente mandaba varios pedidos en un solo envío, después de responder el primero el resto quedaba en el buffer sin atender, porque el selector no vuelve a avisar lectura si no llegan bytes nuevos. Lo resolvimos buscando el siguiente pedido en el buffer cada vez que termina de mandarse una respuesta.
+
+### 3.6 Errores de protocolo seguidos
+
+La sesión de management se cierra con 5 errores de protocolo seguidos, pero algunos se detectan recién adentro del comando (como `SET FOO 1` donde el SET es válido pero FOO no existe como argumento) y la cuenta se reiniciaba igual. Lo resolvimos reiniciándola solo si el comando no sumó un error.
 
 ## 4. Limitaciones de la aplicación
 
@@ -298,6 +297,8 @@ Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alre
 
 - El protocolo de autenticación (RFC 1929) envía usuario y contraseña en texto plano, y lo mismo ocurre con el protocolo de monitoreo. Cualquiera que observe la red puede obtener las credenciales.
 - Las contraseñas se guardan en texto plano en la memoria del servidor.
+- La clave de administrador además queda visible mientras corre `bobi`, porque la recibe como argumento y cualquier usuario de la máquina la ve con `ps`, que muestra la línea de comandos de cada proceso.
+- El proxy permite a cualquiera de sus usuarios conectarse al puerto de management (pidiendo un CONNECT a `127.0.0.1:8080`), así que la única protección es el `AUTH`.
 
 ### 4.8 Persistencia y registro
 
@@ -309,43 +310,36 @@ Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alre
 
 ## 5. Posibles extensiones
 
-- Reemplazar `select(2)` por `poll(2)`/`epoll(7)` para superar los 1024
-  descriptores.
+- Reemplazar `select(2)` por `poll(2)`/`epoll(7)` para superar los 1024 descriptores.
 - Persistir usuarios y configuración en un archivo.
 - Guardar las contraseñas como hash con sal (p. ej. bcrypt).
 - Elegir el archivo del registro por línea de comandos y rotarlo.
 - Límite configurable de conexiones simultáneas.
-- TODO (todos).
-
-eBPF sockmap
-
-Añadir algun tipo de encriptacion a la conexion
-
-Pool de hilos fijos para la resolucion de DNS
-
-Happy Eyeballs (RFC 8305): empezar con una dirección y lanzar la siguiente si la primera no respondió en unos cientos de milisegundos. Es lo que hacen los navegadores. Es la mejor en latencia, pero agrega temporizadores por intento y varios sockets en vuelo por conexión.
+- TLS para el protocolo de management.
+- Que el proxy rechace los CONNECT hacia el puerto de management.
+- Administrar los administradores desde el protocolo (ej. `ADDADMIN`).
+- eBPF sockmap, para que el kernel copie los datos entre los dos sockets sin pasar por el proceso.
+- Añadir algún tipo de encriptación a la conexión.
+- Pool de hilos fijos para la resolución de DNS.
+- Happy Eyeballs (RFC 8305): empezar con una dirección y lanzar la siguiente si la primera no respondió en unos cientos de milisegundos. Es lo que hacen los navegadores. Es la mejor en latencia, pero agrega temporizadores por intento y varios sockets en vuelo por conexión.
 
 ## 6. Conclusiones
 
-TODO (todos, al final).
+[¡¡BORRADOR!!]
+
+El servidor cumple con lo principal de esta entrega, un proxy SOCKSv5 no bloqueante con autenticación y un protocolo propio para monitorearlo y configurarlo mientras funciona. Diseñar BOBI-P nos obligó a pensar cosas que al usar un protocolo ya hecho no se ven, como dónde termina cada mensaje, qué hacer con un pedido mal formado o cómo distinguir el final de una lista de un dato. Tomar a POP3 como modelo nos ahorró muchas de esas decisiones. Lo que más nos costó fue manejar lecturas y escrituras parciales en un solo hilo sin frenar al resto de las conexiones, y varios de los problemas de la sección 3 salen de ahí. (agregar otras conclusiones de otros apartados?)
+
+TODO (todos): revisar el párrafo y sumar lo de cada uno (qué aprendimos, qué haríamos distinto).
 
 ## 7. Ejemplos de prueba
 
 ### 7.1 Tests unitarios
 
-`make test` corre los tests con Check: utilidades de la cátedra, `users`
-(alta, baja, validación, capacidad) y `logger` (escritura vía selector,
-limpieza de campos, descarte con la cola llena).
+`make test` corre los tests con Check: utilidades de la cátedra, `users` (alta, baja, validación, capacidad) y `logger` (escritura vía selector, limpieza de campos, descarte con la cola llena).
 
 ### 7.2 Pruebas de stress
 
-`python3 stress/run.py` corre la suite de stress
-([`stress/README.md`](../stress/README.md)): levanta su propio `socks5d` y un
-servidor de origen, y por cada bench imprime una tabla markdown con lo que
-mide. Benches: throughput de una conexión por tamaño de buffer, degradación
-con 1 a 500 conexiones en paralelo, conexiones simultáneas, clientes por
-encima del tope, tasa de conexiones cortas, resolución de nombres, latencia
-bajo carga y memoria.
+`python3 stress/run.py` corre la suite de stress ([`stress/README.md`](../stress/README.md)): levanta su propio `socks5d` y un servidor de origen, y por cada bench imprime una tabla markdown con lo que mide. Benches: throughput de una conexión por tamaño de buffer, degradación con 1 a 500 conexiones en paralelo, conexiones simultáneas, clientes por encima del tope, tasa de conexiones cortas, resolución de nombres, latencia bajo carga y memoria.
 
 TODO (Renzo): resultados cuando el proxy esté completo:
 
@@ -355,18 +349,64 @@ TODO (Renzo): resultados cuando el proxy esté completo:
 | 500 | | | | |
 | 1000 | | | | |
 
-¿Cuál es la máxima cantidad de conexiones simultáneas? ¿Cómo se degrada el
-throughput? TODO.
+¿Cuál es la máxima cantidad de conexiones simultáneas? ¿Cómo se degrada el throughput? TODO.
 
 ### 7.3 Pruebas manuales
 
-TODO: ejemplos con `curl --socks5-hostname`, fallos (puerto cerrado, host
-inexistente, contraseña incorrecta) y el REP obtenido en cada caso.
+TODO: ejemplos con `curl --socks5-hostname`, fallos (puerto cerrado, host inexistente, contraseña incorrecta) y el REP obtenido en cada caso.
+
+Para management, probamos a mano con `nc` los casos límite. Las sesiones arrancan ya autenticadas (`C:` es lo que manda el cliente y `S:` lo que responde el servidor).
+
+Una línea de más de 1024 bytes se responde con `TOOLONG` y la sesión sigue:
+
+```
+C: AAAA…AAAA   (1100 bytes)
+S: -ERR TOOLONG request exceeds 1024 bytes
+C: CONFIG
+S: +OK
+S: io_buffer_size 4096
+S: .
+```
+
+Cinco errores de protocolo seguidos cierran la conexión:
+
+```
+C: FOO
+S: -ERR UNKNOWN unknown command
+   (tres veces más igual)
+C: FOO
+S: -ERR UNKNOWN unknown command
+   (el servidor cierra la conexión)
+```
+
+Varios pedidos en un solo envío se responden en orden:
+
+```
+C: CONFIG\r\nADDUSER ana abcd\r\nQUIT\r\n   (un solo envío)
+S: +OK
+S: io_buffer_size 4096
+S: .
+S: +OK
+S: +OK
+   (el servidor cierra la conexión)
+```
+
+Un usuario que empieza con punto viaja escapado:
+
+```
+C: ADDUSER .oculto abcd
+S: +OK
+C: USERS
+S: +OK
+S: juan
+S: ana
+S: ..oculto
+S: .
+```
 
 ## 8. Guía de instalación
 
-Ver [`README.md`](../README.md): requisitos, `make` y ubicación de los
-artefactos.
+Ver [`README.md`](../README.md): requisitos, `make` y ubicación de los artefactos.
 
 ## 9. Instrucciones para la configuración
 
@@ -496,12 +536,8 @@ salida: 4
                      └───────────────────────────────────────────────────────┘
 ```
 
-- Un único hilo atiende todos los sockets con el selector (I/O no bloqueante
-  multiplexada). La resolución DNS, que bloquea, corre en otro hilo y avisa al
-  selector con `selector_notify_block`.
-- Los módulos de `shared/` guardan su estado en variables `static` (solo se
-  modifican a través de sus funciones) y no usan mutex: por contrato se
-  invocan únicamente desde el hilo del selector, nunca desde el hilo DNS.
+- Un único hilo atiende todos los sockets con el selector (I/O no bloqueante multiplexada). La resolución DNS, que bloquea, corre en otro hilo y avisa al selector con `selector_notify_block`.
+- Los módulos de `shared/` guardan su estado en variables `static` (solo se modifican a través de sus funciones) y no usan mutex: por contrato se invocan únicamente desde el hilo del selector, nunca desde el hilo DNS.
 
 ### 11.2 Registro de accesos (logger)
 
@@ -511,13 +547,9 @@ log_access() ─► arma la línea ─► cola en memoria (64 KiB) ─► OP_WRI
 ```
 
 - La cola es el `buffer` de la cátedra. Las líneas entran enteras o no entran.
-- Al encolar se pide `OP_WRITE`; cuando la cola se vacía se vuelve a
-  `OP_NOOP` para que el selector no despierte en cada vuelta.
-- Las escrituras parciales avanzan solo lo escrito; el resto queda para el
-  próximo aviso del selector.
-- Al terminar (`logger_destroy`) el fd vuelve a modo bloqueante, se vuelca lo
-  pendiente y se restauran los flags originales (stdout es compartido con la
-  terminal).
+- Al encolar se pide `OP_WRITE`; cuando la cola se vacía se vuelve a `OP_NOOP` para que el selector no despierte en cada vuelta.
+- Las escrituras parciales avanzan solo lo escrito; el resto queda para el próximo aviso del selector.
+- Al terminar (`logger_destroy`) el fd vuelve a modo bloqueante, se vuelca lo pendiente y se restauran los flags originales (stdout es compartido con la terminal).
 
 ### 11.3 Proxy y management
 

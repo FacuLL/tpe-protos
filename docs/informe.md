@@ -98,6 +98,17 @@ El límite más importante al que se expone el servidor es a la falta de file de
 
 Si no se maneja el tope, el `select()` entra en un loop y el CPU se queda siempre activo. Es por eso que al inicial el servidor se calcula la cantidad de file descriptors que el proceso puede abrir, y en base a eso se establece el límite. Se evaluó la posibilidad de ampliar el soft limit manualmente al iniciar el servidor, pero para simplificar la implementación y no ser invasivos con la configuración por defecto del sistema, decidimos adaptar el servidor al mismo, y no al revés.
 
+#### 2.1.9 Autenticación
+
+El único método que acepta el servidor es usuario y contraseña (RFC 1929). Si en el saludo el cliente no lo ofrece, se le responde 0xFF (ningún método aceptable) y se cierra la conexión.
+
+El intercambio de usuario y clave se parsea byte a byte, igual que el resto de los mensajes (ver 2.1.2). Si el mensaje es inválido (usuario o clave de largo 0, o una versión distinta de 0x01), se cierra la conexión sin responder.
+
+Con el mensaje completo, se verifica el par contra los usuarios registrados (ver 2.2.4). Si es correcto, se responde 0x00 y se pasa a leer el REQUEST. Si no, se responde 0x01, se cuenta en las métricas y se cierra la conexión: hay un solo intento por conexión. Apenas se verifica, la contraseña se borra de la memoria de la conexión. El nombre de usuario se conserva, porque se usa en el registro de accesos.
+
+Si el cliente envía el saludo y la autenticación juntos, se procesan sin esperar una nueva lectura (ver 2.1.5).
+
+
 ### 2.2 Protocolo de monitoreo y configuración
 
 #### 2.2.1 Protocolo BOBI-P
@@ -199,7 +210,9 @@ Una línea por evento en la salida estándar, campos separados por TAB, hora en 
 | 5 | destino pedido (FQDN o IP) y puerto |
 | 6 | código REP en hexadecimal |
 
-Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas estándar (`grep`, `cut`, `awk`). Los caracteres de control de los campos que vienen de la red se reemplazan por `?`, para que nadie pueda inyectar líneas falsas en el registro.
+Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas estándar (`grep`, `cut`, `awk`). Los caracteres de control de los campos que vienen de la red se reemplazan por `?`, para que nadie pueda inyectar líneas falsas en el registro. El funcionamiento interno del logger se detalla en la sección 11.2.
+
+**Extra:** aunque el disector de credenciales POP3 corresponde a la segunda entrega, se dejó implementada la estructura que lo rodea. El logger ya tiene la función que registra las credenciales capturadas, con un tipo de evento propio (`P`) que suma el protocolo, el usuario y la clave a los campos del acceso. Management y el cliente `bobi` ya reconocen el comando para activarlo y desactivarlo (`SET DISSECTORS on|off`), que por ahora responde `-ERR UNSUPPORTED`. Lo que falta es el disector en sí: la parte que, dentro de cada conexión SOCKS5, analiza el tráfico POP3 que pasa por el proxy y extrae el usuario y la clave.
 
 #### 2.2.4 Usuarios y configuración en tiempo de ejecución
 
@@ -330,6 +343,7 @@ Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alre
 - El nombre y la clave de cada usuario tienen entre 1 y 255 caracteres imprimibles sin espacios, el máximo que permite RFC 1929 (un byte de largo); el espacio no se admite porque separa los argumentos en management. El nombre no admite `:`, porque es el separador de `-u usuario:clave`.
 - No hay un cupo de conexiones por usuario: uno solo puede ocupar todas las conexiones disponibles y dejar sin servicio al resto.
 - No hay estadísticas por usuario ni una herramienta que las resuma. Para saber qué hizo un usuario hay que guardar la salida del servidor en un archivo (`./bin/socks5d … > access.log`) y filtrarla a mano, por ejemplo con `grep juan access.log | cut -f5` para ver a qué destinos se conectó. El registro tampoco incluye los bytes transferidos por conexión, así que no se puede saber cuánto tráfico generó cada usuario.
+- El registro de accesos solo se puede ver en la máquina donde corre el servidor, en su salida estándar o en el archivo al que se redirija. Management no tiene un comando para consultarlo, así que no se puede leer de forma remota.
 
 ## 5. Posibles extensiones
 

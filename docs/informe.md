@@ -92,6 +92,12 @@ Si el servidor que nunca descarta conexiones queda expuesto a clientes y orígen
 
 Los plazos no usan un temporizador por conexión. Las conexiones vivas se mantienen en una lista, y después de cada vuelta del selector se compara cada una contra el plazo que corresponde a su estado. Para no recorrer la lista en cada evento, entre un recorrido y el siguiente pasan al menos 250 ms. Para que se revise aunque no haya actividad, el pselect tiene un timeout de 1 segundo. Así, un plazo se detecta como mucho 1 segundo después de vencer.
 
+#### 2.1.8 Tope de conexiones
+
+El límite más importante al que se expone el servidor es a la falta de file descriptors. El proceso se ve afectado por dos límites: el soft (dado por el limite que el sistema operativo le impone al proceso, normalmente modificable) y el hard limit (límite máximo de fds que el sistema operativo puede mantener). Además, el `select()` tiene un tope de 1024 fds que solo puede cambiarse antes de compilar. 
+
+Si no se maneja el tope, el `select()` entra en un loop y el CPU se queda siempre activo. Es por eso que al inicial el servidor se calcula la cantidad de file descriptors que el proceso puede abrir, y en base a eso se establece el límite. Se evaluó la posibilidad de ampliar el soft limit manualmente al iniciar el servidor, pero para simplificar la implementación y no ser invasivos con la configuración por defecto del sistema, decidimos adaptar el servidor al mismo, y no al revés.
+
 ### 2.2 Protocolo de monitoreo y configuración
 
 #### 2.2.1 Protocolo BOBI-P
@@ -156,44 +162,98 @@ falsas en el registro.
 
 ## 3. Problemas encontrados durante el diseño y la implementación
 
-- `stm.h` de la cátedra definía una variable global `key` en el header, lo que
-  provocaba un error de "multiple definition" al enlazar más de un `.c` que lo
-  incluyera. Se reemplazó por una declaración adelantada.
-- Escritura del registro sin bloquear: escribir directo en un archivo o una
-  terminal puede bloquear el único hilo del servidor. Se resolvió con una cola
-  en memoria volcada vía selector (ver sección 11).
-- TODO (todos): agregar los problemas de cada módulo.
+### 3.1 Entender como encarar inicialmente
 
-Esta decisión trajo algunos problemas a resolver:
+El mayor de los problemas, como en la mayoría de trabajos del estilo, fue entender como estructurar el proyecto y como se componen los flujos, cómo funcionan las librerias brindadas por la cátedra y cómo conectarlas para que funcione correctamente. Definir los estados y las responsabilidades de cada handler fue el principal desafío.
 
-- **El hilo no se puede cancelar mientras está dentro de `getaddrinfo()`.** Si la conexión se destruye antes de que termine la resolución (porque vence el plazo o porque se apaga el servidor), el hilo sigue vivo y no puede acceder a una conexión ya liberada. Por eso el hilo trabaja sobre una estructura propia, el pedido de resolución, y nunca accede a la conexión. Dos marcas protegidas por un mutex indican si la conexión abandonó el pedido y si el hilo ya avisó al selector, y con eso se decide quién libera la memoria: si la conexión murió antes, la libera el hilo al terminar; si no, la conexión.
-- **Avisos tardíos.** El aviso de una resolución abandonada puede llegar cuando su file descriptor ya fue reutilizado por otra conexión. Si esa conexión no está esperando una resolución, el aviso se ignora.
-- **Señales.** Los hilos se crean con todas las señales bloqueadas, de modo que SIGINT y SIGTERM (usadas para el cierre ordenado) y la señal con la que el selector se despierta las recibe siempre el hilo principal.
-- **Descriptores.** `getaddrinfo()` abre sockets temporales para consultar al servidor DNS, que se tuvieron en cuenta entre los descriptores reservados al calcular el tope de conexiones simultáneas.
+### 3.2 Bibliotecas provistas por la cátedra
 
-Si el nombre no resuelve o vence el plazo de la negociación, se le responde al cliente 0x04 (Host unreachable). Si la resolución falla por falta de recursos (`EAI_MEMORY`, `EAI_SYSTEM`) o no se pudo crear el hilo, 0x01 (General SOCKS server failure).
+Partimos de las bibliotecas de la cátedra para el selector, la máquina de estados y los buffers. Varias necesitaron correcciones o extensiones antes de poder construir sobre ellas. Algunas no compilaban al usarse desde más de un módulo, una configuraba incorrectamente los descriptores y otras no contemplaban casos que el protocolo exige, como el pipelining (ver 2.1.5).
 
-El costo de esta solución es que no hay un tope propio para la cantidad de hilos de resolución: en la práctica lo acota el tope de conexiones simultáneas, ya que cada conexión resuelve a lo sumo un nombre. Además, un hilo cuya conexión ya fue descartada sigue ocupando recursos hasta que `getaddrinfo()` retorna. Un pool fijo de hilos con una cola de pedidos acotaría ambas cosas.
+### 3.3 Concurrencia en la resolución de nombres
+
+Sacar la resolución de nombres del hilo principal (ver 2.1.3) fue la decisión que más complejidad agregó en relación con su tamaño. Un hilo que resuelve un nombre no se puede interrumpir, y la conexión que lo pidió puede desaparecer antes de que termine, ya sea por un plazo vencido o por el cierre del servidor. Hubo que definir con precisión quién es dueño del recurso compartido en cada momento (quien se encarga de liberarlo) y contemplar avisos que llegan cuando ya no tienen destino.
+
+### 3.4 Plazos de desconexión
+
+Subestimamos este aspecto pues la primera versión no aplicaba plazos de desconexión en ciertas etapas. Un cliente malicioso podía retener conexiones indefinidamente, que al vencer un plazo el cliente no recibía ninguna explicación, y que una sola dirección del origen que no respondía consumía el tiempo de todas las demás. La versión final (ver 2.1.7) es el resultado de varias iteraciones.
 
 ## 4. Limitaciones de la aplicación
 
-- **Máximo de descriptores:** el selector usa `select(2)`, limitado a
-  `FD_SETSIZE` = 1024 descriptores. Cada cliente SOCKS usa 2 (cliente y
-  destino), por lo que el máximo teórico ronda los 500 clientes simultáneos.
-  TODO (Renzo): confirmar con las pruebas de stress.
-- Métricas, usuarios agregados por management y cambios de configuración no
-  persisten al reiniciar.
-- Las contraseñas de los usuarios se guardan en texto plano en memoria
-  (RFC 1929 además las transmite en texto plano).
-- El registro de accesos se vuelca de forma no bloqueante, pero sobre un
-  archivo regular `write(2)` puede demorar si el disco está lento (Linux nunca
-  devuelve `EAGAIN` para archivos regulares).
-- Si la cola del registro (64 KiB) se llena, se descartan líneas enteras
-  (contadas en `log_lines_dropped`); si el servidor termina abruptamente se
-  pierden las líneas aún encoladas.
-- Las direcciones IPv6 del registro se muestran como `::1:51234` (sin
-  corchetes), que es ambiguo.
-- TODO (todos): limitaciones de cada módulo.
+Para poder evaluar los limites, decidimos implementar una suite de stress tests. Para hacerlo lo más simple posible, decidimos implementarlo en python, únicamente usando su libreria estándar.
+
+Las mediciones se hicieron sobre loopback. En una red real, el ancho de banda y la latencia de la red serían el límite mucho antes que el servidor, así que las cifras sirven para comparar entre sí y no como valores absolutos.
+
+### 4.1 Conexiones simultáneas
+
+El servidor atiende a lo sumo 504 conexiones simultáneas. El límite viene de `select()`, que solo admite descriptores menores a 1024 (Ver 2.1.8), y cada conexión usa dos: el del cliente y el del origen. Se reservan algunos para el propio servidor. Subir el límite de descriptores del proceso no cambia el tope.
+
+Las conexiones que superan el tope no se rechazan: esperan en la cola del sistema operativo y entran a medida que se libera lugar. La prueba lo confirma: con un tope reducido a 24 y 40 clientes, 16 esperaron sin recibir respuesta y sin consumo de CPU, y fueron entrando a medida que se cerraban las demás. El costo es que el cliente no sabe que está esperando. Si esa cola también se llena, el sistema descarta los intentos nuevos y el cliente percibe una conexión lenta o fallida.
+
+| Clientes simultáneos | Exitosos | Handshake p50 | Handshake p99 |
+|---|---|---|---|
+| 100 | 100 | 10 ms | 18 ms |
+| 250 | 250 | 12 ms | 19 ms |
+| 500 | 500 | 13 ms | 21 ms |
+
+### 4.2 Rendimiento en un solo hilo
+
+Toda la transferencia de datos ocurre en un único hilo, así que el servidor aprovecha un solo núcleo aunque la máquina tenga más. Con una sola conexión, el proceso ya está al 96-100% de CPU, y ese núcleo es el techo.
+
+| Conexiones en paralelo | Throughput total | Por conexión (mín / mediana / máx) |
+|---|---|---|
+| 1 | 1679 MB/s | 1680 / 1680 / 1680 MB/s |
+| 16 | 2005 MB/s | 126 / 129 / 131 MB/s |
+| 64 | 1856 MB/s | 30 / 32 / 33 MB/s |
+| 500 | 1115 MB/s | 7 / 8 / 21 MB/s |
+
+El throughput total no crece con más conexiones, y a partir de unas decenas empieza a bajar. Con 500 conexiones cae a cerca de la mitad, porque cada vuelta del selector recorre todos los descriptores y cada conexión transfiere bloques más chicos. Además, el reparto deja de ser parejo: la conexión más rápida obtiene casi el triple que la mediana.
+
+En cambio, la latencia para nuevas conexiones se mantiene baja aunque el proxy esté saturado. Con 64 descargas en curso, un handshake nuevo tarda 1,4 ms (p50), y el monitoreo sigue respondiendo con normalidad.
+
+### 4.3 Memoria y tamaño de buffer
+
+Cada conexión reserva dos buffers del tamaño configurado. El valor por defecto, 4 KiB, prioriza la memoria sobre el throughput:
+
+| Buffer | Throughput (1 conexión) | Memoria con 500 conexiones activas |
+|---|---|---|
+| 4 KiB | 1749 MB/s | 6 MiB |
+| 64 KiB | 3532 MB/s | 65 MiB |
+| 256 KiB | 5905 MB/s | 256 MiB |
+
+Con buffers grandes, el throughput de una conexión se triplica, pero la memoria crece en proporción. El tamaño es único para todas las conexiones, y un cambio solo afecta a las nuevas.
+
+Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alrededor de 1,7 GB/s (unos 14 Gbps) con una conexión y alrededor de 2 GB/s en total con varias. Un enlace de 1 Gbps entrega unos 125 MB/s, así que el proxy lo satura usando menos de un 10% de un núcleo, con unos 4 MiB de memoria con el tope de conexiones completo.
+
+### 4.4 Resolución de nombres y conexión al origen
+
+- Cada resolución crea un hilo, y no hay un límite propio para la cantidad de hilos: en la práctica los acota el tope de conexiones. Un hilo cuya conexión ya terminó sigue ocupando recursos hasta que la resolución termina.
+- Los resultados no se guardan: dos pedidos al mismo nombre se resuelven dos veces (aunque el sistema operativo podría cachearlo).
+- Las direcciones de un nombre se prueban de a una, cada una con su propio plazo de 30 s. Si un nombre tiene N direcciones que no responden, el cliente recibe el error recién después de N × 30 s.
+
+### 4.5 Plazos
+
+- Los plazos se revisan periódicamente, no en el instante exacto en que vencen, así que una conexión puede cerrarse hasta 1 segundo después.
+- El cierre por inactividad en la transferencia (300 s) no distingue una conexión abandonada de una sesión legítima que pasa mucho tiempo sin tráfico, como una sesión interactiva sin actividad. Las dos se cierran.
+- No se usan los mecanismos de TCP para detectar extremos caídos (keepalive): una conexión muerta se libera recién cuando vence ese plazo.
+
+### 4.6 Alcance del protocolo
+
+- Solo se implementa el comando CONNECT. BIND y UDP ASSOCIATE se responden como no soportados, así que no se pueden usar a través del proxy aplicaciones que reciban conexiones entrantes o usen UDP, como DNS o algunos juegos y servicios de voz.
+- El único método de autenticación aceptado es usuario y contraseña. Un cliente que no ofrezca ese método no puede conectarse.
+
+### 4.7 Seguridad
+
+- El protocolo de autenticación (RFC 1929) envía usuario y contraseña en texto plano, y lo mismo ocurre con el protocolo de monitoreo. Cualquiera que observe la red puede obtener las credenciales.
+- Las contraseñas se guardan en texto plano en la memoria del servidor.
+
+### 4.8 Persistencia y registro
+
+- Las métricas, los usuarios agregados en tiempo de ejecución y los cambios de configuración se pierden al reiniciar el servidor.
+- El registro de accesos se encola en memoria (64 KiB). Si la cola se llena, se descartan líneas enteras, y quedan contadas en las métricas. Si el servidor termina abruptamente, se pierden las líneas que no se escribieron.
+- Escribir sobre un archivo regular puede demorar el servidor si el disco está lento, porque el sistema no permite hacer esa escritura sin bloquear.
+- Las direcciones IPv6 se registran sin corchetes (`::1:51234`), lo que vuelve ambiguo dónde termina la dirección y empieza el puerto.
+- Hay un máximo de 128 usuarios y 4 sesiones de monitoreo simultáneas.
 
 ## 5. Posibles extensiones
 

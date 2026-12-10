@@ -73,7 +73,7 @@ Por lo tanto, solo se mantiene un único socket abierto a la vez por origen, que
 
 La librería `stm.h` no permitía cambiar de estado desde `on_arrival()`. Esto genera un problema cuando el cliente envía varios mensajes juntos sin esperar las respuestas, algo que el protocolo permite. Una sola lectura trae todos los mensajes al buffer de la conexión; el parser del estado actual consume solo sus bytes y el resto queda en el buffer. Al entrar al estado de lectura del siguiente mensaje, el socket ya no tiene datos pendientes en el kernel, por lo que el selector no lo marca como legible, quedando bloqueado indefinidamente.
 
-Se modificó la librería para que `on_arrival()` consuma directamente del buffer local y devuelva el estado siguiente, ya sea el mismo estado (para quedarse esperando eventos) u otro, encadenando tantos estados como sea necesario y sin necesidad de bloquearse para saltar.
+Se modificó la librería para que `on_arrival()` pueda devolver el estado siguiente. Así, al entrar a un estado de lectura, este procesa lo que ya quedó en el buffer y devuelve el mismo estado (para quedarse esperando eventos) u otro, encadenando tantos estados como sea necesario y sin necesidad de bloquearse para saltar.
 
 #### 2.1.6 Copia de datos
 
@@ -286,7 +286,7 @@ Las conexiones que superan el tope no se rechazan: esperan en la cola del sistem
 
 ### 4.2 Rendimiento en un solo hilo
 
-Toda la transferencia de datos ocurre en un único hilo, así que el servidor aprovecha un solo núcleo aunque la máquina tenga más. Con una sola conexión, el proceso ya está al 96-100% de CPU, y ese núcleo es el techo.
+Toda la transferencia de datos ocurre en un único hilo, así que el servidor aprovecha un solo núcleo aunque la máquina tenga más. Con una sola conexión, el proceso ya está al 96-100% de CPU, y ese núcleo es el techo. Casi todo ese tiempo (alrededor del 85%) lo pasa el kernel copiando datos entre los sockets y los buffers, no el código del proxy.
 
 
 | Conexiones en paralelo | Throughput total | Por conexión (mín / mediana / máx) |

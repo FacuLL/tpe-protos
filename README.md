@@ -2,8 +2,9 @@
 
 Servidor proxy SOCKSv5 ([RFC 1928](https://www.rfc-editor.org/rfc/rfc1928))
 con autenticación usuario/contraseña ([RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)),
-métricas, registro de accesos y un protocolo propio de monitoreo y configuración.
-Escrito en C11 con sockets no bloqueantes multiplexados en un único hilo.
+métricas, registro de accesos y un protocolo propio de monitoreo y configuración (BOBI-P).
+
+Escrito en C con sockets no bloqueantes multiplexados en un único hilo.
 
 ## Ubicación de los materiales
 
@@ -14,7 +15,7 @@ Escrito en C11 con sockets no bloqueantes multiplexados en un único hilo.
 | Código del servidor | `src/server/` (`proxy/`, `management/`, `shared/`, `main.c`) |
 | Utilidades de la cátedra | `src/utils/` (buffer, selector, stm, parser, netutils, args) |
 | Tests unitarios | `test/` |
-| Pruebas de stress | [`stress/stress.py`](stress/stress.py) |
+| Pruebas de stress | [`stress/`](stress/README.md) |
 | Coordinación entre módulos | [`docs/pendientes-equipo.md`](docs/pendientes-equipo.md) |
 | Makefile | `Makefile` (raíz) |
 
@@ -131,9 +132,10 @@ de la máquina la pueden ver con `ps` mientras corre.
 ### Pruebas de stress
 
 ```sh
-ulimit -n 4096
-./bin/socks5d -u juan:1234 > /dev/null &
-python3 stress/stress.py -n 500 -u juan -p 1234 --size 1048576
+python3 stress/run.py                 # todos los benches
+python3 stress/run.py throughput      # uno solo; --list los lista
 ```
 
-`stress.py --help` lista todas las opciones.
+Levanta su propio `socks5d` y un servidor de origen, y para cada bench imprime
+una tabla markdown (throughput, conexiones simultáneas, latencia bajo carga,
+memoria, etc.). Ver [`stress/README.md`](stress/README.md).

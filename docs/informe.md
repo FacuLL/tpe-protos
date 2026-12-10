@@ -447,11 +447,92 @@ S: .
 
 ## 8. Guía de instalación
 
-Ver [`README.md`](../README.md): requisitos, `make` y ubicación de los artefactos.
+### 8.1 Requisitos
+
+El proyecto se compila y se ejecuta en Linux (también funciona en WSL). Hace falta `gcc` con soporte de C11 y `make`. Para los tests unitarios se necesita además la biblioteca Check, y para las pruebas de stress `python3`, que usa solo su biblioteca estándar. En Debian o Ubuntu se instala todo con
+
+```sh
+sudo apt install build-essential check pkg-config python3
+```
+
+### 8.2 Compilación
+
+Los comandos se corren desde la raíz del repositorio.
+
+```sh
+make            # compila el servidor y el cliente de management
+make server     # solo el servidor
+make client     # solo el cliente
+make test       # compila y corre los tests unitarios
+make clean      # borra los artefactos generados
+make DEBUG=1    # compila con -g -O0 (para gdb/valgrind)
+make SANITIZE=1 # compila con AddressSanitizer + UBSan
+```
+
+Por defecto se compila con `-std=c11 -pedantic -Wall -Wextra -O2` y sin símbolos de depuración. Al cambiar entre `DEBUG`, `SANITIZE` y el modo por defecto hay que hacer `make clean` antes, porque los objetos no se recompilan al cambiar las opciones.
+
+### 8.3 Artefactos generados
+
+| Artefacto             | Ubicación          |
+| --------------------- | ------------------ |
+| Servidor              | `bin/socks5d`      |
+| Cliente de management | `bin/bobi`         |
+| Tests                 | `bin/test/*_test`  |
+| Objetos intermedios   | `obj/`             |
+
+No hay un paso de instalación. Los binarios se ejecutan desde `bin/`.
+
+### 8.4 Verificación
+
+`make test` debe terminar con todas las suites al 100%. Para probar el proxy de punta a punta alcanza con levantarlo con un usuario y pedir una página a través de él:
+
+```sh
+./bin/socks5d -u juan:1234 > access.log &
+curl --socks5-hostname juan:1234@127.0.0.1:1080 http://www.itba.edu.ar/
+```
 
 ## 9. Instrucciones para la configuración
 
-Opciones de línea de comandos: ver [`README.md`](../README.md).
+### 9.1 Opciones del servidor
+
+```sh
+./bin/socks5d [OPTION]...
+```
+
+| Opción             | Descripción                                                                                       | Valor por defecto  |
+| ------------------ | ------------------------------------------------------------------------------------------------- | ------------------ |
+| `-h`               | Imprime la ayuda y termina.                                                                       |                    |
+| `-v`               | Imprime la versión y termina.                                                                     |                    |
+| `-l <dirección>`   | Dirección donde escucha el proxy SOCKS. Con `-l ::` acepta IPv4 e IPv6 en un solo socket.         | `0.0.0.0` y `::`   |
+| `-p <puerto>`      | Puerto del proxy SOCKS.                                                                           | `1080`             |
+| `-L <dirección>`   | Dirección donde escucha el servicio de management.                                                | `127.0.0.1` y `::1`|
+| `-P <puerto>`      | Puerto del servicio de management.                                                                | `8080`             |
+| `-u <user>:<pass>` | Usuario habilitado para usar el proxy. Se puede repetir hasta 10 veces.                           |                    |
+| `-a <user>:<pass>` | Administrador del servicio de management, aparte de los usuarios del proxy. Hasta 10.             |                    |
+| `-N`               | Deshabilita los disectores de credenciales. Corresponde a la segunda entrega y hoy no tiene efecto. |                    |
+
+El registro de accesos se escribe por la salida estándar y los mensajes del servidor por la salida de error (sección 2.2.3). El servidor termina con `SIGINT` o `SIGTERM`. Con la primera señal deja de aceptar conexiones y espera a que se cierren las abiertas, y con la segunda corta todo en el momento.
+
+### 9.2 Opciones del cliente
+
+```sh
+./bin/bobi [-L <dirección>] [-P <puerto>] -a <admin>:<clave> COMANDO [ARGUMENTOS]
+```
+
+`-L` y `-P` indican dónde escucha el servicio de management, con los mismos valores por defecto que el servidor (`127.0.0.1` y `8080`). `-a` es uno de los administradores dados con `-a` al servidor. Los códigos de salida se describen en la sección 2.2.1.6, y `./bin/bobi -h` muestra la ayuda.
+
+| Comando                     | Qué hace                                                                 |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `metrics`                   | Muestra las métricas del servidor (sección 2.2.2).                       |
+| `users`                     | Lista los usuarios del proxy.                                            |
+| `adduser <user> <pass>`     | Agrega un usuario del proxy.                                             |
+| `deluser <user>`            | Borra un usuario del proxy.                                              |
+| `passwd <user> <pass>`      | Cambia la clave de un usuario.                                           |
+| `config`                    | Muestra la configuración vigente.                                        |
+| `set buffer <bytes>`        | Cambia el tamaño del buffer de E/S de las conexiones nuevas.             |
+| `set dissectors on\|off`    | Prende o apaga los disectores. Hasta la segunda entrega no está disponible. |
+
+### 9.3 Cambios en tiempo de ejecución
 
 Mientras el servidor funciona, la configuración se cambia con el cliente `bobi` (sección 2.2.1.6). Cada cambio rige desde un momento distinto:
 

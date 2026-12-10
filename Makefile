@@ -80,7 +80,9 @@ $(BIN_DIR):
 
 TEST_DIR   := test
 TEST_BIN   := $(BIN_DIR)/test
-CHECK_LIBS := $(shell pkg-config --libs check 2>/dev/null || echo -lcheck -lm -lrt)
+# sin pkg-config: en Debian/Ubuntu libcheck es solo estática y además necesita libsubunit
+CHECK_LIBS := $(shell pkg-config --libs check 2>/dev/null || echo -lcheck -lm -lrt -pthread \
+                $$(ldconfig -p 2>/dev/null | grep -q libsubunit && echo -lsubunit))
 U          := $(SRC_DIR)/utils
 P          := $(SRC_DIR)/server/proxy/parsers
 

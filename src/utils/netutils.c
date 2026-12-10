@@ -49,9 +49,13 @@ sockaddr_to_human(char *buff, const size_t buffsize,
         strncpy(buff, "unknown", buffsize);
     }
 
-    strncat(buff, ":", buffsize);
-    buff[buffsize - 1] = 0;
-    const size_t len = strlen(buff);
+    // strncat(buff, ":", buffsize) escribía un byte de más con buff lleno:
+    // su tercer argumento es cuánto agregar, no el tamaño del buffer
+    size_t len = strlen(buff);
+    if (len + 1 < buffsize) {
+        buff[len++] = ':';
+        buff[len] = 0;
+    }
 
     if(handled) {
         snprintf(buff + len, buffsize - len, "%d", ntohs(port));

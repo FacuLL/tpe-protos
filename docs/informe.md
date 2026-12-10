@@ -74,7 +74,7 @@ Se modificó la librería para que `on_arrival()` consuma directamente del buffe
 
 #### 2.1.6 Copia de datos
 
-Una vez establecida la conexión con el origen, el servidor pasa a copiar datos en ambos sentidos hasta que alguno de los extremos cierre. Cada conexión tiene dos buffers, uno por sentido, del tamaño configurado al aceptarla: lo que se lee del cliente se acumula en uno hasta escribirse en el origen, y lo que se lee del origen en el otro hasta escribirse en el cliente. Las escrituras también pueden ser parciales: el socket de destino puede aceptar menos bytes de los que hay pendientes.
+Una vez establecida la conexión con el origen, el servidor pasa a copiar datos en ambos sentidos hasta que ambos extremos se cierren. Cada conexión tiene dos buffers, uno por sentido, del tamaño configurado al aceptarla: lo que se lee del cliente se acumula en uno hasta escribirse en el origen, y lo que se lee del origen en el otro hasta escribirse en el cliente. Las escrituras también pueden ser parciales: el socket de destino puede aceptar menos bytes de los que hay pendientes.
 
 En un principio se implementó de tal manera que solo READ lee y WRITE escribe. Esto obliga a bloquearse luego de leer, esperando al interés write del file descriptor contrario, lo cual desaprovecha el hecho de que probablemente el socket contrario cuente con espacio para la escritura en esa iteración (select -> read -> select -> write -> select). Se optimizó consultando inmediatamente luego de la lectura si el socket es escribible, ahorrando una iteración en la mayoria de casos (select -> read -> write -> select) y solamente bloqueando con el interés write en caso de bytes faltantes.
 
@@ -90,15 +90,17 @@ Si el servidor que nunca descarta conexiones queda expuesto a clientes y orígen
 - 5 segundos de gracia para informar errores. Si al vencer un plazo el estado puede informar el error, se le responde al cliente y se le da este margen para que reciba la respuesta. Si el cliente no lee y la escritura no se completa, la conexión se cierra igual al terminar la gracia.
 - Inactividad en COPY: 300 segundos. Una vez establecida la conexión, se cierra si no hay tráfico en ningún sentido durante ese tiempo. Esto libera conexiones abandonadas y que no hayan podido enviar FIN o RST.
 
-Los plazos no usan un temporizador por conexión. Las conexiones vivas se mantienen en una lista, y después de cada vuelta del selector se compara cada una contra el plazo que corresponde a su estado. Para no recorrer la lista en cada evento, entre un recorrido y el siguiente pasan al menos 250 ms. Para que se revise aunque no haya actividad, el pselect tiene un timeout de 1 s. Así, un plazo se detecta como mucho ~1 s después de vencer.
+Los plazos no usan un temporizador por conexión. Las conexiones vivas se mantienen en una lista, y después de cada vuelta del selector se compara cada una contra el plazo que corresponde a su estado. Para no recorrer la lista en cada evento, entre un recorrido y el siguiente pasan al menos 250 ms. Para que se revise aunque no haya actividad, el pselect tiene un timeout de 1 segundo. Así, un plazo se detecta como mucho 1 segundo después de vencer.
 
 ### 2.2 Protocolo de monitoreo y configuración
+
+#### 2.2.1 Protocolo BOBI-P
 
 TODO (Toba): especificación completa del protocolo (formato de mensajes,
 comandos, respuestas, códigos de error, autenticación de administrador) y
 descripción del cliente.
 
-### 2.3 Métricas
+#### 2.2.2 Métricas
 
 Volátiles (se reinician con el servidor), expuestas por management:
 
@@ -117,32 +119,30 @@ Volátiles (se reinician con el servidor), expuestas por management:
 Los valores derivados (bytes totales, tasa de error, uptime) se calculan al
 mostrarlos y no se almacenan, para no duplicar estado.
 
-### 2.4 Registro de accesos
+#### 2.2.3 Registro de accesos
 
 Una línea por evento en la salida estándar, campos separados por TAB, hora en
 UTC (ISO 8601):
 
 ```
 2026-11-30T18:04:05Z  A  juan  192.168.0.5:51234  www.itba.edu.ar:443  00
-2026-11-30T18:04:09Z  P  juan  192.168.0.5:51240  pop.test:110  POP3  ana  secreto
 ```
 
 | Campo | Contenido |
 |---|---|
 | 1 | fecha y hora UTC |
-| 2 | tipo: `A` acceso, `P` credenciales capturadas por un disector |
+| 2 | tipo de evento: `A` (acceso) |
 | 3 | usuario autenticado (`-` si no hubo autenticación) |
 | 4 | dirección y puerto del cliente |
 | 5 | destino pedido (FQDN o IP) y puerto |
-| 6 | `A`: código REP en hexadecimal · `P`: protocolo |
-| 7, 8 | solo `P`: usuario y contraseña capturados |
+| 6 | código REP en hexadecimal |
 
 Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas
 estándar (`grep`, `cut`, `awk`). Los caracteres de control de los campos que
 vienen de la red se reemplazan por `?`, para que nadie pueda inyectar líneas
 falsas en el registro.
 
-### 2.5 Usuarios y configuración en tiempo de ejecución
+#### 2.2.4 Usuarios y configuración en tiempo de ejecución
 
 - Usuarios: hasta 128, en memoria. Se cargan con `-u` y management puede dar
   altas, bajas y cambios de contraseña sin reiniciar. Nombre y contraseña de 1

@@ -2,3 +2,5 @@ bin/
 obj/
 *.o
 *.d
+.vscode
+__pycache__/

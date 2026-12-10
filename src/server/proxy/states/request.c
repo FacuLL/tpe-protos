@@ -191,6 +191,7 @@ unsigned request_resolv_init(const unsigned state, struct selector_key *key) {
         d->reply = SOCKS5_REPLY_GENERAL_FAILURE;
         return REQUEST_WRITE;
     }
+    s->accepted_at = now_ms();   // el DNS no hereda lo que tardó el cliente en el handshake
     return state;
 }
 
@@ -211,6 +212,15 @@ unsigned request_resolv_done(struct selector_key *key) {
     job->res = NULL;
     resolv_job_free(job);
     return REQUEST_CONNECTING;
+}
+
+unsigned request_resolv_timeout(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    // el hilo no se puede cancelar: libera su trabajo cuando getaddrinfo vuelva
+    request_resolv_abandon(s);
+    // como cualquier otra falla al resolver (ver request_resolv_done)
+    s->client.request.reply = SOCKS5_REPLY_HOST_UNREACHABLE;
+    return REQUEST_WRITE;
 }
 
 void request_resolv_abandon(struct socks5_connection_data *s) {
@@ -255,7 +265,9 @@ static int start_connect(struct selector_key *key, const struct sockaddr *addr, 
         err = ENOMEM;   // sin lugar en el selector: no es culpa del destino
         goto fail;
     }
-    s->origin_fd = fd;
+    s->origin_fd   = fd;
+    s->accepted_at = now_ms();   // cada IP arranca con el plazo completo
+    s->timed_out   = false;
     s->references++;   // se libera al desregistrar origin_fd (socksv5_close)
     return 0;
 
@@ -366,6 +378,19 @@ unsigned request_connecting(struct selector_key *key) {
     return REQUEST_WRITE;
 }
 
+unsigned request_connecting_timeout(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
+    close_origin(key);
+    // el origen nunca contestó: lo mismo que un connect que falla con ETIMEDOUT
+    int err = ETIMEDOUT;
+    if (s->origin_resolution != NULL && (s->orig.conn.current = s->orig.conn.current->ai_next) != NULL
+        && (err = try_connect(key, ETIMEDOUT)) == 0) {
+        return REQUEST_CONNECTING;   // siguiente IP, con plazo nuevo
+    }
+    s->client.request.reply = errno_to_socks5_reply(err);
+    return REQUEST_WRITE;
+}
+
 unsigned request_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     struct request_st *d = &s->client.request;
@@ -383,11 +408,13 @@ unsigned request_write_init(const unsigned state, struct selector_key *key) {
         return ERROR;
     }
 
+    (void) state;
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
     if (s->origin_fd != -1) {
         selector_set_interest(key->s, s->origin_fd, OP_NOOP);
     }
-    return state;
+    // se intenta mandar ya: si entra todo, no hace falta esperar al selector
+    return request_write(key);
 }
 
 /**
@@ -429,7 +456,8 @@ unsigned request_write(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     const enum socks5_reply reply = s->client.request.reply;
 
-    if (buffer_send(key->fd, &s->to_client, NULL) == IO_ERROR) {
+    // por s->client_fd y no key->fd: desde request_write_init el evento puede ser del origen
+    if (buffer_send(s->client_fd, &s->to_client, NULL) == IO_ERROR) {
         return ERROR;
     }
     if (buffer_can_read(&s->to_client)) {

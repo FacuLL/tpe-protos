@@ -16,10 +16,19 @@
 /**
  * prepara la atención de conexiones. Calcula el tope de conexiones
  * simultáneas a partir del límite de fds del proceso (RLIMIT_NOFILE, acotado
- * por FD_SETSIZE): con el tope lleno, las conexiones nuevas se aceptan y se
- * cierran. Devuelve ese tope.
+ * por FD_SETSIZE). Devuelve ese tope.
  */
 size_t socksv5_init(void);
+
+/**
+ * sockets pasivos SOCKS, ya registrados en el selector con OP_READ. Con el
+ * tope de conexiones lleno se les saca el interés de lectura: las conexiones
+ * nuevas esperan en el backlog de listen() y se aceptan a medida que se
+ * libera lugar. Se guarda el puntero, no una copia: `fds' tiene que seguir
+ * vivo hasta llamar con count 0, cosa que hay que hacer antes de
+ * desregistrarlos o cerrarlos.
+ */
+void socksv5_set_listeners(fd_selector s, const int *fds, size_t count);
 
 /** handler de lectura del socket pasivo SOCKS: acepta una conexión nueva */
 void socksv5_passive_accept(struct selector_key *key);
@@ -31,6 +40,9 @@ void socksv5_passive_accept(struct selector_key *key);
  * lista a lo sumo cada 250 ms.
  */
 void socksv5_timeout_sweep(fd_selector s);
+
+/** cuántas conexiones SOCKS están abiertas (en cualquier etapa) */
+size_t socksv5_open_connections(void);
 
 /** libera los recursos globales (pool de conexiones) al terminar */
 void socksv5_pool_destroy(void);

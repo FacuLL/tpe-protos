@@ -1,5 +1,6 @@
 #include "copy.h"
 
+#include <stdbool.h>
 #include <sys/socket.h>
 
 #include "buffer_io.h"
@@ -43,6 +44,34 @@ static void copy_try_shutdown_write(struct copy *c) {
     }
 }
 
+/**
+ * manda a `c' lo que tiene pendiente en su buffer de escritura (un solo send).
+ * Si no entra todo, copy_next le pone OP_WRITE y el resto sale cuando el
+ * selector avise. Retorna false ante un error de I/O.
+ */
+static bool copy_flush(struct socks5_connection_data *s, struct copy *c) {
+    size_t n;
+    switch (buffer_send(*c->fd, c->wb, &n)) {
+        case IO_OK:
+            break;
+        case IO_AGAIN:   // el socket no tiene lugar: se espera OP_WRITE
+        case IO_FULL:    // no hay nada pendiente
+            return true;
+        default:
+            // IO_ERROR (p. ej. EPIPE): este lado ya no recibe, no tiene sentido seguir
+            return false;
+    }
+
+    if (c == &s->client.copy) {
+        metrics_add_bytes_origin_to_client(n);
+    } else {
+        metrics_add_bytes_client_to_origin(n);
+    }
+
+    copy_try_shutdown_write(c);
+    return true;
+}
+
 // recalcula intereses de ambos lados y decide si la copia terminó
 static unsigned copy_next(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
@@ -76,13 +105,17 @@ unsigned copy_init(const unsigned state, struct selector_key *key) {
     orig->duplex   = OP_READ | OP_WRITE;
     orig->other    = client;
 
-    // si from_client trae datos que llegaron junto con el pedido (pipelining)
+    // from_client puede traer datos que llegaron junto con el pedido (pipelining)
+    if (!copy_flush(s, orig)) {
+        return ERROR;
+    }
     copy_interest(key->s, client);
     copy_interest(key->s, orig);
     return state;
 }
 
 unsigned copy_read(struct selector_key *key) {
+    struct socks5_connection_data *s = ATTACHMENT(key);
     struct copy *c = copy_side(key);
 
     switch (buffer_recv(key->fd, c->rb, NULL)) {
@@ -102,31 +135,18 @@ unsigned copy_read(struct selector_key *key) {
             return ERROR;
     }
 
+    // lo leído se manda ya al otro lado, sin esperar otra vuelta del select
+    // (select -> read -> write en vez de select -> read -> select -> write)
+    if ((c->other->duplex & OP_WRITE) && !copy_flush(s, c->other)) {
+        return ERROR;
+    }
     return copy_next(key);
 }
 
+/** el resto de lo que no entró al escribir desde copy_read */
 unsigned copy_write(struct selector_key *key) {
-    struct socks5_connection_data *s = ATTACHMENT(key);
-    struct copy *c = copy_side(key);
-
-    size_t n;
-    switch (buffer_send(key->fd, c->wb, &n)) {
-        case IO_OK:
-            break;
-        case IO_AGAIN:
-        case IO_FULL:   // no debería pasar. Sin datos no hay OP_WRITE
-            return COPY;
-        default:
-            // IO_ERROR (p. ej. EPIPE): este lado ya no recibe, no tiene sentido seguir
-            return ERROR;
+    if (!copy_flush(ATTACHMENT(key), copy_side(key))) {
+        return ERROR;
     }
-
-    if (c == &s->client.copy) {
-        metrics_add_bytes_origin_to_client(n);
-    } else {
-        metrics_add_bytes_client_to_origin(n);
-    }
-
-    copy_try_shutdown_write(c);
     return copy_next(key);
 }

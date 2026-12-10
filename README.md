@@ -2,19 +2,20 @@
 
 Servidor proxy SOCKSv5 ([RFC 1928](https://www.rfc-editor.org/rfc/rfc1928))
 con autenticación usuario/contraseña ([RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)),
-métricas, registro de accesos y un protocolo propio de monitoreo y configuración.
-Escrito en C11 con sockets no bloqueantes multiplexados en un único hilo.
+métricas, registro de accesos y un protocolo propio de monitoreo y configuración (BOBI-P).
+
+Escrito en C con sockets no bloqueantes multiplexados en un único hilo.
 
 ## Ubicación de los materiales
 
 | Material | Ubicación |
 |---|---|
-| Informe | [`docs/informe.md`](docs/informe.md) |
+| Informe | [`docs/informe.md`](docs/informe.md), [`docs/informe.pdf`](docs/informe.pdf) |
+| RFC del protocolo de monitoreo (BOBI-P) | [`docs/rfc-bobi-p.txt`](docs/rfc-bobi-p.txt) |
 | Código del servidor | `src/server/` (`proxy/`, `management/`, `shared/`, `main.c`) |
 | Utilidades de la cátedra | `src/utils/` (buffer, selector, stm, parser, netutils, args) |
 | Tests unitarios | `test/` |
-| Pruebas de stress | [`stress/stress.py`](stress/stress.py) |
-| Coordinación entre módulos | [`docs/pendientes-equipo.md`](docs/pendientes-equipo.md) |
+| Pruebas de stress | [`stress/`](stress/README.md) |
 | Makefile | `Makefile` (raíz) |
 
 ## Requisitos
@@ -37,8 +38,12 @@ make server     # solo el servidor
 make client     # solo el cliente
 make test       # compila y corre los tests unitarios
 make clean      # borra los artefactos generados
+make DEBUG=1    # compila con -g -O0 (para gdb/valgrind)
 make SANITIZE=1 # compila con AddressSanitizer + UBSan
 ```
+
+Por defecto se compila con `-O2` y sin símbolos de depuración. Al cambiar entre
+`DEBUG`, `SANITIZE` y el modo por defecto hay que hacer `make clean` antes.
 
 ## Artefactos generados
 
@@ -59,12 +64,12 @@ make SANITIZE=1 # compila con AddressSanitizer + UBSan
 |---|---|---|
 | `-h` | Imprime la ayuda y termina. | |
 | `-a <user>:<pass>` | Administrador del servicio de management (hasta 10). Son una lista aparte de los usuarios del proxy. | |
-| `-l <addr>` | Dirección donde escucha el proxy SOCKS. | `0.0.0.0` |
+| `-l <addr>` | Dirección donde escucha el proxy SOCKS. Con `-l ::` acepta IPv4 e IPv6 en un solo socket. | `0.0.0.0` y `::` |
 | `-p <port>` | Puerto del proxy SOCKS. | `1080` |
-| `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` |
+| `-L <addr>` | Dirección donde escucha el servicio de management. | `127.0.0.1` y `::1` |
 | `-P <port>` | Puerto del servicio de management. | `8080` |
 | `-u <user>:<pass>` | Usuario habilitado para usar el proxy (hasta 10). | |
-| `-N` | Deshabilita los disectores de credenciales. | habilitados |
+| `-N` | Deshabilita los disectores de credenciales (2ª entrega; hoy no tiene efecto). | habilitados |
 | `-v` | Imprime la versión y termina. | |
 
 Ejemplo:
@@ -75,7 +80,14 @@ curl --socks5-hostname juan:1234@127.0.0.1:1080 http://www.itba.edu.ar/
 ```
 
 El registro de accesos se escribe en la salida estándar (una línea por
-evento, campos separados por TAB); ver la sección 2 del informe.
+evento, campos separados por TAB); ver la sección 2 del informe. Los mensajes
+del servidor (arranque, avisos y cierre) van por la salida de error, así que
+`./bin/socks5d … > accesos.log` deja en el archivo solo el registro.
+
+Para terminar el servidor, `SIGINT` (Ctrl+C) o `SIGTERM`. Con la primera señal deja
+de aceptar conexiones nuevas (SOCKS y management) y termina cuando se cierran
+las que están abiertas: una descarga en curso termina normalmente. Una
+segunda señal corta todas las conexiones y termina en el momento.
 
 ### Cliente de management
 
@@ -100,7 +112,7 @@ manda el comando, muestra la respuesta y se desconecta.
 | `passwd <user> <pass>` | Cambia la clave de un usuario. Rige desde su próxima autenticación. |
 | `config` | Configuración vigente. |
 | `set buffer <bytes>` | Tamaño del buffer de E/S de las conexiones nuevas (512 a 1048576). |
-| `set dissectors on\|off` | Prende o apaga los disectores de credenciales. |
+| `set dissectors on\|off` | Prende o apaga los disectores de credenciales. Hasta la 2ª entrega el servidor responde `UNSUPPORTED`. |
 
 Ejemplo:
 
@@ -121,9 +133,10 @@ de la máquina la pueden ver con `ps` mientras corre.
 ### Pruebas de stress
 
 ```sh
-ulimit -n 4096
-./bin/socks5d -u juan:1234 > /dev/null &
-python3 stress/stress.py -n 500 -u juan -p 1234 --size 1048576
+python3 stress/run.py                 # todos los benches
+python3 stress/run.py throughput      # uno solo; --list los lista
 ```
 
-`stress.py --help` lista todas las opciones.
+Levanta su propio `socks5d` y un servidor de origen, y para cada bench imprime
+una tabla markdown (throughput, conexiones simultáneas, latencia bajo carga,
+memoria, etc.). Ver [`stress/README.md`](stress/README.md).

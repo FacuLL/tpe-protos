@@ -1,0 +1,523 @@
+Grupo 1                                                  diciembre 2026
+Protocolos de Comunicación, ITBA
+
+         BOBI-P: Back-Office Bridge Interface Protocol, versión 1
+
+Resumen
+
+   Este documento describe BOBI-P, un protocolo de texto sobre TCP
+   para consultar las métricas de un servidor proxy SOCKSv5 y cambiar
+   sus usuarios y su configuración mientras está funcionando.
+
+
+Índice
+
+   1. Introducción
+   2. Transporte y sesión
+   3. Formato de los pedidos
+   4. Formato de las respuestas
+   5. Estados de la sesión
+   6. Comandos
+   7. Códigos de error
+   8. Límites y cierre
+   9. Consideraciones de seguridad
+   10. Ejemplos
+
+
+1. Introducción
+
+   BOBI-P (Back-Office Bridge Interface Protocol) es un protocolo
+   destinado al uso por administradores de un servidor proxy SOCKSv5,
+   para consultar sus métricas y gestionar sus usuarios y su
+   configuración mientras el servidor está funcionando, sin necesidad
+   de reiniciarlo. Es un protocolo de texto: los pedidos pueden
+   escribirse a mano o enviarse desde un programa cliente.
+
+   Las palabras DEBE, NO DEBE y PUEDE se usan en este documento con el
+   sentido de RFC 2119: obligatorio, prohibido y opcional,
+   respectivamente.
+
+   En este documento, "cliente" es el programa que se conecta al
+   servidor para usar el protocolo, y "servidor" es el que lo atiende.
+
+   En los ejemplos, las líneas que empiezan con "C:" son las que manda
+   el cliente y las que empiezan con "S:" las que manda el servidor.
+   Esas marcas no forman parte del protocolo, son solo para facilitar
+   la lectura.
+
+
+2. Transporte y sesión
+
+   El protocolo corre sobre TCP. El servidor escucha por defecto en el
+   puerto 8080.
+
+   Cada conexión es una sesión. Al aceptar una conexión, el servidor
+   DEBE mandar el saludo del protocolo "+OK BOBI-P 1", donde 1
+   representa la versión del protocolo.
+
+   El saludo sirve también para que el cliente sepa a qué se está
+   conectando y en qué versión. Si no es lo que esperaba, el cliente
+   PUEDE cerrar la conexión ahí mismo.
+
+   La sesión termina con el comando QUIT, por alguno de los límites de
+   la sección 8, o si cualquiera de las dos partes cierra la conexión
+   TCP (por ejemplo, porque el cliente termina o el servidor se
+   apaga).
+
+   El cliente PUEDE mandar varios pedidos sin esperar las respuestas.
+   Cada pedido recibe exactamente una respuesta, y el servidor DEBE
+   responder en el mismo orden en que llegaron los pedidos: es lo que
+   permite relacionar cada respuesta con su pedido. El servidor no
+   manda nada que no se le haya pedido, salvo el saludo inicial.
+
+
+3. Formato de los pedidos
+
+   Un pedido es una línea de texto ASCII que termina en CRLF (\r\n) o
+   en LF (\n) solo. El servidor DEBE aceptar las dos formas. El
+   cliente NO DEBE mandar líneas de más de 1024 bytes, contando el fin
+   de línea.
+
+   La línea tiene un comando y puede tener ninguno, uno o dos
+   argumentos según el comando, separados por exactamente un espacio.
+   No se permiten dos espacios seguidos, ni espacios al principio o al
+   final de la línea. Un pedido siempre ocupa una sola línea.
+
+   Los comandos no distinguen mayúsculas: "USERS", "users" y "Users"
+   son el mismo comando. Los argumentos sí las distinguen: "Ana" y
+   "ana" son dos usuarios distintos.
+
+   Los argumentos tienen estas restricciones:
+
+      Argumento              Valores permitidos
+      ---------------------  ---------------------------------------
+      nombre de usuario      1 a 255 caracteres ASCII visibles
+                             (0x21 a 0x7E), sin ":"
+
+      clave                  1 a 255 caracteres ASCII visibles
+                             (0x21 a 0x7E)
+
+      valor de SET BUFFER    1 a 7 dígitos decimales, sin signo
+
+      valor de SET           ON u OFF, sin distinguir mayúsculas
+        DISSECTORS
+
+   Como ningún argumento puede contener espacios ni fines de línea,
+   no hace falta ningún mecanismo de escape en los pedidos.
+
+
+4. Formato de las respuestas
+
+   Toda línea que manda el servidor termina en CRLF. Cada respuesta
+   tiene una de estas tres formas:
+
+   a) Éxito simple: "+OK", opcionalmente seguido de un espacio y un
+      texto.
+
+   b) Error: "-ERR", un espacio, un código de la sección 7 y,
+      opcionalmente, un espacio y un texto.
+
+   c) Éxito multilínea: una línea "+OK", una línea por cada dato y
+      una línea final que contiene solo ".".
+
+   El texto que acompaña a "+OK" y a "-ERR" es opcional, está en ASCII
+   y es para que lo lea una persona. No forma parte del protocolo:
+   cada servidor puede escribir el texto que quiera. Por eso el
+   cliente DEBE decidir qué pasó solo a partir del código.
+
+   Escape del punto: en las respuestas multilínea, si un dato empieza
+   con ".", el servidor DEBE agregarle otro "." adelante. El cliente
+   DEBE sacar el primer "." de toda línea de datos que empiece con
+   ".". Así, la línea "." sola solo puede ser el final de la
+   respuesta. Es el mismo mecanismo que usa POP3 (RFC 1939). Por
+   ejemplo, un usuario ".oculto" viaja como "..oculto".
+
+
+5. Estados de la sesión
+
+         conexión
+            |
+            v
+     +----------------+   AUTH correcto   +---------------+
+     | no autenticado | ----------------> |  autenticado  |
+     +----------------+                   +---------------+
+            |                                     |
+            |        QUIT, cierre o límite        |
+            v                                     v
+     +-------------------------------------------------------+
+     |                       cerrado                         |
+     +-------------------------------------------------------+
+
+   Una sesión empieza sin autenticar y pasa a autenticada con un AUTH
+   correcto. No hay forma de volver al estado anterior.
+
+      Estado            Comandos válidos
+      ----------------  ----------------------------------------
+      no autenticado    AUTH, QUIT
+
+      autenticado       todos menos AUTH
+
+   Un comando que existe pero no vale en el estado actual se responde
+   con "-ERR STATE".
+
+
+6. Comandos
+
+   Para cada comando se indica su forma, qué hace, en qué estado vale,
+   sus respuestas posibles y un ejemplo. Además de las respuestas
+   listadas, cualquier comando puede recibir los errores generales de
+   la sección 7 (SYNTAX, UNKNOWN, STATE, TOOLONG).
+
+6.1. AUTH
+
+   AUTH <nombre> <clave>
+
+   Autentica la sesión como administrador. Vale solo en el estado no
+   autenticado.
+
+   AUTH compara solo contra la lista de administradores, que es
+   distinta de la de usuarios del proxy. Esa lista la define quien
+   opera el servidor y no se puede modificar desde el protocolo.
+
+   Respuestas:
+     +OK              la sesión queda autenticada.
+     -ERR AUTH        nombre o clave incorrectos.
+
+   Con 3 AUTH fallidos en la misma sesión, el servidor cierra la
+   conexión (sección 8).
+
+   Ejemplo:
+     C: AUTH admin mal
+     S: -ERR AUTH invalid credentials
+     C: AUTH admin s3cret0
+     S: +OK
+
+6.2. METRICS
+
+   METRICS
+
+   Devuelve las métricas del proxy. Vale solo en el estado
+   autenticado. La respuesta es multilínea, con una métrica por línea
+   en la forma "nombre valor", donde valor es un entero decimal:
+
+      Métrica                       Significado
+      ----------------------------  ----------------------------------
+      start_time                    momento de arranque del servidor,
+                                    en segundos desde el 1/1/1970 UTC
+
+      historic_connections          conexiones SOCKS aceptadas desde el
+                                    arranque
+
+      current_connections           conexiones SOCKS abiertas ahora
+
+      max_concurrent_connections    máximo de conexiones simultáneas
+                                    alcanzado
+
+      bytes_client_to_origin        bytes enviados de los clientes a
+                                    los destinos
+
+      bytes_origin_to_client        bytes enviados de los destinos a
+                                    los clientes
+
+      reply_succeeded               pedidos SOCKS respondidos con
+                                    éxito (código 0x00 de RFC 1928)
+
+      reply_general_failure         pedidos SOCKS respondidos con cada
+      reply_not_allowed             código de error de RFC 1928, de
+      reply_network_unreachable     0x01 a 0x08, en este orden
+      reply_host_unreachable
+      reply_connection_refused
+      reply_ttl_expired
+      reply_command_not_supported
+      reply_address_not_supported
+
+      auth_failures                 autenticaciones SOCKS fallidas
+
+      log_lines_dropped             líneas del registro de accesos que
+                                    se descartaron
+
+   Las métricas se pierden al reiniciar el servidor. Una versión
+   futura puede agregar métricas: el cliente NO DEBE fallar si recibe
+   un nombre que no conoce.
+
+   Ejemplo (recortado):
+     C: METRICS
+     S: +OK
+     S: start_time 1796181416
+     S: historic_connections 3
+     S: current_connections 0
+     S: ...
+     S: log_lines_dropped 0
+     S: .
+
+6.3. USERS
+
+   USERS
+
+   Lista todos los usuarios registrados en el proxy, tengan o no
+   conexiones abiertas, un nombre por línea. Vale solo en el estado
+   autenticado. Las claves no se listan. La lista corresponde
+   al momento en que llegó el pedido y no tiene un orden definido. Se
+   aplica el escape del punto (sección 4).
+
+   Ejemplo:
+     C: USERS
+     S: +OK
+     S: ana
+     S: ..oculto
+     S: .
+
+6.4. ADDUSER
+
+   ADDUSER <nombre> <clave>
+
+   Agrega un usuario del proxy. Vale solo en el estado autenticado. El
+   usuario puede autenticarse en el proxy desde ese momento.
+
+   Respuestas:
+     +OK              el usuario se agregó.
+     -ERR EXISTS      ya existe un usuario con ese nombre.
+     -ERR FULL        no hay lugar para más usuarios.
+     -ERR INVALID     el nombre o la clave no cumplen la sección 3.
+
+   Ejemplo:
+     C: ADDUSER ana abcd
+     S: +OK
+     C: ADDUSER ana otra
+     S: -ERR EXISTS user already exists
+
+6.5. DELUSER
+
+   DELUSER <nombre>
+
+   Borra el usuario del proxy <nombre>. Vale solo en el estado
+   autenticado.
+
+   Respuestas:
+     +OK              el usuario se borró.
+     -ERR NOT_FOUND   no existe un usuario con ese nombre.
+
+   Las conexiones del proxy que ese usuario ya tenga abiertas no se
+   cierran, pero el usuario ya no puede volver a autenticarse.
+
+   Ejemplo:
+     C: DELUSER ana
+     S: +OK
+     C: DELUSER ana
+     S: -ERR NOT_FOUND user not found
+
+6.6. PASSWD
+
+   PASSWD <nombre> <clave>
+
+   Cambia la clave de un usuario del proxy. Vale solo en el estado
+   autenticado. La clave nueva rige desde la próxima autenticación del
+   usuario. Sus conexiones abiertas no se cierran.
+
+   Respuestas:
+     +OK              la clave se cambió.
+     -ERR NOT_FOUND   no existe un usuario con ese nombre.
+     -ERR INVALID     la clave no cumple la sección 3.
+
+   Ejemplo:
+     C: PASSWD ana nueva
+     S: +OK
+
+6.7. CONFIG
+
+   CONFIG
+
+   Devuelve la configuración vigente del proxy. Vale solo en el estado
+   autenticado. La respuesta es multilínea, en la forma "nombre
+   valor":
+
+      io_buffer_size   tamaño en bytes del buffer de entrada/salida
+                       que usan las conexiones SOCKS nuevas
+
+   Un servidor PUEDE agregar otras líneas, por ejemplo el estado de
+   funciones opcionales como la de la sección 6.9. El cliente NO DEBE
+   fallar si recibe un nombre que no conoce.
+
+   Ejemplo:
+     C: CONFIG
+     S: +OK
+     S: io_buffer_size 4096
+     S: .
+
+6.8. SET BUFFER
+
+   SET BUFFER <bytes>
+
+   Cambia el tamaño del buffer de entrada/salida de las conexiones
+   SOCKS nuevas. Las conexiones abiertas conservan el que tenían.
+   Vale solo en el estado autenticado. El valor va de 512 a 1048576.
+
+   Respuestas:
+     +OK              el valor se aplicó.
+     -ERR RANGE       el valor está fuera de rango.
+     -ERR SYNTAX      el valor no es un número de 1 a 7 dígitos.
+
+   Ejemplo:
+     C: SET BUFFER 100
+     S: -ERR RANGE buffer size must be between 512 and 1048576
+     C: SET BUFFER 8192
+     S: +OK
+
+6.9. SET DISSECTORS
+
+   SET DISSECTORS ON|OFF
+
+   Prende o apaga el registro de las credenciales que el proxy
+   detecta en el tráfico de sus usuarios. Vale solo en el estado
+   autenticado.
+
+   Es una función opcional: un servidor PUEDE no implementarla. En ese
+   caso, ante un valor válido, DEBE responder "-ERR UNSUPPORTED".
+
+   Respuestas:
+     +OK               el valor se aplicó.
+     -ERR UNSUPPORTED  el servidor no implementa esta función.
+     -ERR SYNTAX       el valor no es ON ni OFF.
+
+   Una opción de SET que no sea BUFFER ni DISSECTORS se responde con
+   "-ERR SYNTAX".
+
+   Ejemplo, con un servidor que no implementa la función:
+     C: SET DISSECTORS off
+     S: -ERR UNSUPPORTED credential dissectors are not implemented yet
+
+6.10. QUIT
+
+   QUIT
+
+   Termina la sesión. Vale en cualquier estado. El servidor responde
+   "+OK" y cierra la conexión.
+
+   Ejemplo:
+     C: QUIT
+     S: +OK
+
+
+7. Códigos de error
+
+      Código       Cuándo
+      -----------  ---------------------------------------------------
+      SYNTAX       el pedido está mal formado. Ej: espacios de más,
+                   falta o sobra un argumento, o un valor no tiene la
+                   forma esperada
+
+      UNKNOWN      el comando no existe
+
+      TOOLONG      la línea pasó los 1024 bytes
+
+      STATE        el comando no vale en el estado actual
+
+      AUTH         nombre o clave de administrador incorrectos
+
+      EXISTS       ya existe un usuario con ese nombre
+
+      NOT_FOUND    no existe un usuario con ese nombre
+
+      FULL         no hay lugar para más usuarios
+
+      INVALID      el nombre o la clave no cumplen las restricciones
+                   de la sección 3
+
+      RANGE        el valor de un SET está fuera de rango
+
+      UNSUPPORTED  el servidor no implementa esa función opcional
+
+   Si un pedido tiene más de un problema, el servidor responde el
+   primero de este orden: SYNTAX por espacios de más o por más de
+   dos argumentos, UNKNOWN, STATE, y SYNTAX por cantidad de
+   argumentos incorrecta para ese comando. Por ejemplo, un comando
+   que no existe da UNKNOWN aunque la sesión no esté autenticada.
+
+
+8. Límites y cierre
+
+   Ante una línea de más de 1024 bytes, el servidor responde
+   "-ERR TOOLONG" y descarta todo lo que llegue hasta el próximo fin
+   de línea. La sesión sigue.
+
+   El servidor cierra la conexión, después de mandar la respuesta, en
+   estos casos:
+
+   - Al tercer AUTH fallido de la sesión.
+
+   - Al quinto error seguido de tipo SYNTAX, UNKNOWN, TOOLONG o STATE.
+     Cualquier otra respuesta reinicia la cuenta.
+
+   Además, el servidor cierra la conexión sin responder:
+
+   - Si a los 30 segundos de aceptada la conexión la sesión no se
+     autenticó, aunque el cliente siga mandando datos.
+
+   - Si la sesión autenticada pasa 300 segundos sin recibir nada del
+     cliente.
+
+   El servidor PUEDE limitar la cantidad de sesiones simultáneas. Si
+   llegó a ese límite, PUEDE cerrar una conexión nueva sin mandar el
+   saludo.
+
+
+9. Consideraciones de seguridad
+
+   Las claves de administrador y de los usuarios del proxy viajan en
+   texto plano: cualquiera que pueda ver el tráfico puede leerlas. El
+   protocolo no tiene cifrado. Por eso se recomienda que el servidor
+   escuche solo en la interfaz de loopback y que, para administrar
+   desde otra máquina, se use un túnel cifrado, por ejemplo uno de
+   SSH.
+
+   Los administradores son distintos de los usuarios del proxy: tener
+   una cuenta en el proxy no da acceso a BOBI-P.
+
+   El límite de AUTH fallidos por sesión obliga a reconectar para
+   seguir probando claves, lo que hace más lento un ataque de fuerza
+   bruta.
+
+
+10. Ejemplos
+
+10.1. Autenticación y consulta
+
+     S: +OK BOBI-P 1
+     C: USERS
+     S: -ERR STATE authentication required
+     C: AUTH admin s3cret0
+     S: +OK
+     C: USERS
+     S: +OK
+     S: ana
+     S: tobias
+     S: .
+     C: QUIT
+     S: +OK
+
+10.2. Escape del punto
+
+     C: ADDUSER .oculto x
+     S: +OK
+     C: USERS
+     S: +OK
+     S: ana
+     S: ..oculto
+     S: .
+
+   El cliente muestra el segundo usuario como ".oculto".
+
+10.3. Varios pedidos sin esperar
+
+   El cliente manda tres pedidos juntos y el servidor los responde en
+   orden.
+
+     C: CONFIG
+     C: HOLA
+     C: QUIT
+     S: +OK
+     S: io_buffer_size 4096
+     S: dissectors on
+     S: .
+     S: -ERR UNKNOWN unknown command
+     S: +OK

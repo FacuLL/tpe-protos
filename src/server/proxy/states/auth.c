@@ -81,14 +81,16 @@ unsigned auth_write_init(const unsigned state, struct selector_key *key) {
     if (auth_marshall(&s->to_client, s->client.auth.status) == -1) {
         return ERROR;
     }
+    (void) state;
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
-    return state;
+    // se intenta mandar ya: si entra todo, no hace falta esperar al selector
+    return auth_write(key);
 }
 
 unsigned auth_write(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
-    if (buffer_send(key->fd, &s->to_client, NULL) == IO_ERROR) {
+    if (buffer_send(s->client_fd, &s->to_client, NULL) == IO_ERROR) {
         return ERROR;
     }
 

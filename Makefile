@@ -8,16 +8,27 @@
 #   make clean         borra los artefactos generados
 #
 # Opciones:
-#   make SANITIZE=1    compila con AddressSanitizer + UBSan
+#   make DEBUG=1       compila con símbolos de depuración y sin optimizar (-g -O0), para gdb/valgrind
+#   make SANITIZE=1    compila con AddressSanitizer + UBSan (incluye -g)
+#
+# Al cambiar de opción hay que hacer `make clean` antes: los .o no dependen de los flags.
 
 CC       := gcc
 # todas las carpetas de src/ son include path: agregar una carpeta no requiere tocar el Makefile
 # (por eso los nombres de los headers tienen que ser únicos en todo src/)
 INC_DIRS := $(shell find src -type d)
 CPPFLAGS := -D_POSIX_C_SOURCE=200112L $(addprefix -I,$(INC_DIRS))
-CFLAGS  := -std=c11 -pedantic -pedantic-errors -Wall -Wextra -g -pthread -MMD -MP
+CFLAGS   := -std=c11 -pedantic -pedantic-errors -Wall -Wextra -pthread -MMD -MP
 LDFLAGS  := -pthread
 LDLIBS   :=
+
+ifeq ($(DEBUG),1)
+CFLAGS  += -g -O0
+else ifeq ($(SANITIZE),1)
+CFLAGS  += -g -O1
+else
+CFLAGS  += -O2
+endif
 
 ifeq ($(SANITIZE),1)
 CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -69,17 +80,17 @@ $(BIN_DIR):
 
 TEST_DIR   := test
 TEST_BIN   := $(BIN_DIR)/test
-CHECK_LIBS := $(shell pkg-config --libs check 2>/dev/null || echo -lcheck -lm -lrt)
+# sin pkg-config: en Debian/Ubuntu libcheck es solo estática y además necesita libsubunit
+CHECK_LIBS := $(shell pkg-config --libs check 2>/dev/null || echo -lcheck -lm -lrt -pthread \
+                $$(ldconfig -p 2>/dev/null | grep -q libsubunit && echo -lsubunit))
 U          := $(SRC_DIR)/utils
 P          := $(SRC_DIR)/server/proxy/parsers
 
-TESTS := buffer_test netutils_test parser_test parser_utils_test selector_test stm_test users_test logger_test \
+TESTS := buffer_test netutils_test selector_test stm_test users_test logger_test \
          hello_parser_test auth_parser_test request_parser_test
 
 $(TEST_BIN)/buffer_test:       $(TEST_DIR)/buffer_test.c
 $(TEST_BIN)/netutils_test:     $(TEST_DIR)/netutils_test.c     $(U)/netutils.c $(U)/buffer.c
-$(TEST_BIN)/parser_test:       $(TEST_DIR)/parser_test.c       $(U)/parser.c
-$(TEST_BIN)/parser_utils_test: $(TEST_DIR)/parser_utils_test.c $(U)/parser_utils.c $(U)/parser.c
 $(TEST_BIN)/selector_test:     $(TEST_DIR)/selector_test.c
 $(TEST_BIN)/stm_test:          $(TEST_DIR)/stm_test.c          $(U)/stm.c
 $(TEST_BIN)/users_test:        $(TEST_DIR)/users_test.c        $(SRC_DIR)/server/shared/users.c

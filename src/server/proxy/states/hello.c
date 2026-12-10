@@ -64,14 +64,16 @@ unsigned hello_write_init(const unsigned state, struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
     const int n = hello_marshall(&s->to_client, s->client.hello.method);
     assert(n != -1);   // to_client está vacío al entrar: siempre hay lugar para 2 bytes
+    (void) state;
     selector_set_interest(key->s, s->client_fd, OP_WRITE);
-    return state;
+    // se intenta mandar ya: si entra todo, no hace falta esperar al selector
+    return hello_write(key);
 }
 
 unsigned hello_write(struct selector_key *key) {
     struct socks5_connection_data *s = ATTACHMENT(key);
 
-    if (buffer_send(key->fd, &s->to_client, NULL) == IO_ERROR) {
+    if (buffer_send(s->client_fd, &s->to_client, NULL) == IO_ERROR) {
         return ERROR;
     }
 

@@ -99,6 +99,17 @@ stm_handler_close(struct state_machine *stm, struct selector_key *key) {
 }
 
 unsigned
+stm_handler_timeout(struct state_machine *stm, struct selector_key *key, const unsigned fallback) {
+    handle_first(stm, key);
+    const unsigned int ret = stm->current->on_timeout != NULL
+                           ? stm->current->on_timeout(key)
+                           : fallback;
+    jump(stm, ret, key);
+
+    return stm->current->state;   // puede diferir de ret si on_arrival saltó
+}
+
+unsigned
 stm_state(struct state_machine *stm) {
     unsigned ret = stm->initial;
     if(stm->current != NULL) {

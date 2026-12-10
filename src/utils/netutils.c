@@ -34,17 +34,28 @@ sockaddr_to_human(char *buff, const size_t buffsize,
             break;
     }
     if(handled) {
-        if (inet_ntop(addr->sa_family, p,  buff, buffsize) == 0) {
+        // IPv6 entre corchetes ([::1]:80): sin ellos no se distingue el puerto
+        // de la dirección, que también usa ':'
+        const bool v6 = addr->sa_family == AF_INET6 && buffsize > 2;
+        char *ip = v6 ? buff + 1 : buff;
+        if (inet_ntop(addr->sa_family, p, ip, buffsize - (v6 ? 2 : 0)) == 0) {
             strncpy(buff, "unknown ip", buffsize);
             buff[buffsize - 1] = 0;
+        } else if (v6) {
+            buff[0] = '[';
+            strcat(buff, "]");
         }
     } else {
         strncpy(buff, "unknown", buffsize);
     }
 
-    strncat(buff, ":", buffsize);
-    buff[buffsize - 1] = 0;
-    const size_t len = strlen(buff);
+    // strncat(buff, ":", buffsize) escribía un byte de más con buff lleno:
+    // su tercer argumento es cuánto agregar, no el tamaño del buffer
+    size_t len = strlen(buff);
+    if (len + 1 < buffsize) {
+        buff[len++] = ':';
+        buff[len] = 0;
+    }
 
     if(handled) {
         snprintf(buff + len, buffsize - len, "%d", ntohs(port));

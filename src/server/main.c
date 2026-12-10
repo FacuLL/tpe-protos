@@ -33,24 +33,42 @@
 #define LISTEN_BACKLOG    SOMAXCONN
 #define SELECTOR_INITIAL  1024
 #define SELECT_TIMEOUT_S  1     /* también marca cada cuánto se revisan los timeouts */
-#define MIN_CONNECTIONS   500   /* conexiones simultáneas que pide el enunciado */
+#define MIN_CONNECTIONS   500   // Salta warning si no se soportan como minimo esta cantidad
+/* sin -l / -L se escucha en una dirección IPv4 y otra IPv6: hasta 2 sockets por servicio */
+#define MAX_LISTENERS     2
 
-static volatile sig_atomic_t done = false;
+/** sockets pasivos de un servicio */
+struct listeners {
+    int    fds[MAX_LISTENERS];
+    size_t count;
+};
+
+/**
+ * SIGTERM/SIGINT. La primera pide un cierre ordenado: no se aceptan conexiones
+ * nuevas y se termina cuando las abiertas terminan solas. La segunda corta todo.
+ */
+static volatile sig_atomic_t stop_requested  = false;
+static volatile sig_atomic_t force_requested = false;
 
 static void
 sigterm_handler(const int signal) {
     (void) signal;
-    done = true;
+    if (stop_requested) {
+        force_requested = true;
+    }
+    stop_requested = true;
 }
 
 /**
  * Crea un socket pasivo TCP no bloqueante escuchando en `addr':`port'.
  * `addr' debe ser una dirección numérica IPv4 o IPv6 (no se resuelve DNS).
+ * Si es IPv6, `v6only' indica si acepta solo IPv6 o también IPv4 (dual stack).
  *
  * Retorna el fd, o -1 ante error (dejando un mensaje en `*err_msg').
  */
 static int
-create_passive_socket(const char *addr, const unsigned short port, const char **err_msg) {
+create_passive_socket(const char *addr, const unsigned short port, const bool v6only,
+                      const char **err_msg) {
     char port_str[PORT_STR_LEN];
     snprintf(port_str, sizeof(port_str), "%hu", port);
 
@@ -76,8 +94,8 @@ create_passive_socket(const char *addr, const unsigned short port, const char **
     // man 7 ip. no importa reportar nada si falla.
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &(int){ 1 }, sizeof(int));
     if (res->ai_family == AF_INET6) {
-        // "::" acepta también IPv4 (dual stack)
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &(int){ 0 }, sizeof(int));
+        // se fija siempre: el default del sistema (net.ipv6.bindv6only) varía
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &(int){ v6only ? 1 : 0 }, sizeof(int));
     }
 
     if (bind(fd, res->ai_addr, res->ai_addrlen) < 0) {
@@ -104,6 +122,86 @@ fail:
     return -1;
 }
 
+/**
+ * Abre los sockets pasivos de un servicio.
+ *
+ * Si se pidió una dirección (`addr' != NULL) se escucha solo en ella; si es "::" acepta
+ * también IPv4 (dual stack). Si no, se escucha en `default_v4' y en `default_v6' con
+ * dos sockets separados (el IPv6 con IPV6_V6ONLY): así las conexiones IPv4 se registran
+ * como 1.2.3.4 y no como ::ffff:1.2.3.4, y en un host sin IPv6 el servicio igual arranca.
+ * Alcanza con que se pueda abrir uno de los dos; la falla del otro se avisa por stderr.
+ *
+ * Retorna false ante error (dejando un mensaje en `*err_msg').
+ */
+static bool
+open_listeners(const char *service, const char *addr, const char *default_v4,
+               const char *default_v6, const unsigned short port,
+               struct listeners *listeners, const char **err_msg) {
+    const char *addrs[MAX_LISTENERS] = { addr, NULL };
+    if (addr == NULL) {
+        addrs[0] = default_v4;
+        addrs[1] = default_v6;
+    }
+
+    listeners->count = 0;
+    const char *last_err = NULL;
+    for (size_t i = 0; i < MAX_LISTENERS && addrs[i] != NULL; i++) {
+        const int fd = create_passive_socket(addrs[i], port, addr == NULL, &last_err);
+        if (fd < 0) {
+            if (addr == NULL) {
+                const int saved_errno = errno; // para el perror de main si fallan los dos
+                fprintf(stderr, "warning: %s not listening on %s:%hu: %s: %s\n",
+                        service, addrs[i], port, last_err, strerror(saved_errno));
+                errno = saved_errno;
+            }
+            continue;
+        }
+        listeners->fds[listeners->count++] = fd;
+        // las IPv6 van entre corchetes: "[::]:1080" y no ":::1080".
+        // Por stderr, como todos los mensajes del servidor: stdout es el registro de accesos
+        const bool ipv6 = strchr(addrs[i], ':') != NULL;
+        fprintf(stderr, "%s listening on %s%s%s:%hu\n", service,
+                ipv6 ? "[" : "", addrs[i], ipv6 ? "]" : "", port);
+    }
+
+    if (listeners->count == 0) {
+        *err_msg = last_err;
+        return false;
+    }
+    return true;
+}
+
+/** registra en el selector todos los sockets pasivos de un servicio */
+static selector_status
+register_listeners(fd_selector selector, const struct listeners *listeners,
+                   const struct fd_handler *handler) {
+    for (size_t i = 0; i < listeners->count; i++) {
+        const selector_status ss = selector_register(selector, listeners->fds[i], handler,
+                                                     OP_READ, NULL);
+        if (ss != SELECTOR_SUCCESS) {
+            return ss;
+        }
+    }
+    return SELECTOR_SUCCESS;
+}
+
+static void
+close_listeners(struct listeners *listeners) {
+    for (size_t i = 0; i < listeners->count; i++) {
+        close(listeners->fds[i]);
+    }
+    listeners->count = 0;
+}
+
+/** deja de aceptar conexiones de un servicio: saca sus sockets pasivos del selector y los cierra */
+static void
+stop_listeners(fd_selector selector, struct listeners *listeners) {
+    for (size_t i = 0; i < listeners->count; i++) {
+        selector_unregister_fd(selector, listeners->fds[i]);
+    }
+    close_listeners(listeners);
+}
+
 int
 main(const int argc, char **argv) {
     struct socks5args args;
@@ -115,8 +213,8 @@ main(const int argc, char **argv) {
     const char      *err_msg  = NULL;
     selector_status  ss       = SELECTOR_SUCCESS;
     fd_selector      selector = NULL;
-    int              socks_fd = -1;
-    int              mgmt_fd  = -1;
+    struct listeners socks    = { .count = 0 };
+    struct listeners mgmt     = { .count = 0 };
     int              ret      = 0;
 
     config_init(&args);
@@ -131,31 +229,32 @@ main(const int argc, char **argv) {
     }
     mgmt_init(&args);
 
-    // registrar SIGTERM/SIGINT permite terminar limpiamente (útil con valgrind).
-    // SIGPIPE se ignora: escribir en un socket cerrado debe dar EPIPE, no matar el proceso.
-    signal(SIGTERM, sigterm_handler);
-    signal(SIGINT,  sigterm_handler);
+    // SIGTERM/SIGINT: la primera cierra ordenadamente (espera las conexiones abiertas), la segunda corta todo.
+    struct sigaction stop_action = { .sa_handler = sigterm_handler };
+    sigemptyset(&stop_action.sa_mask);
+    sigaction(SIGTERM, &stop_action, NULL);
+    sigaction(SIGINT,  &stop_action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    socks_fd = create_passive_socket(args.socks_addr, args.socks_port, &err_msg);
-    if (socks_fd < 0) {
+    // sin -l: todas las interfaces, IPv4 e IPv6
+    if (!open_listeners("SOCKSv5", args.socks_addr, "0.0.0.0", "::", args.socks_port,
+                        &socks, &err_msg)) {
         goto finally;
     }
-    fprintf(stdout, "SOCKSv5 listening on %s:%hu\n", args.socks_addr, args.socks_port);
 
     // el tope de conexiones sale del límite de fds que el sistema le dio al proceso
     const size_t max_connections = socksv5_init();
-    fprintf(stdout, "Accepting up to %zu concurrent connections\n", max_connections);
+    fprintf(stderr, "Accepting up to %zu concurrent connections\n", max_connections);
     if (max_connections < MIN_CONNECTIONS) {
         fprintf(stderr, "warning: fd limit too low for %d connections (raise it with ulimit -n)\n",
                 MIN_CONNECTIONS);
     }
 
-    mgmt_fd = create_passive_socket(args.mng_addr, args.mng_port, &err_msg);
-    if (mgmt_fd < 0) {
+    // sin -L: solo loopback, IPv4 e IPv6
+    if (!open_listeners("Management", args.mng_addr, "127.0.0.1", "::1", args.mng_port,
+                        &mgmt, &err_msg)) {
         goto finally;
     }
-    fprintf(stdout, "Management listening on %s:%hu\n", args.mng_addr, args.mng_port);
 
     const struct selector_init conf = {
         .signal = SIGALRM,
@@ -188,24 +287,27 @@ main(const int argc, char **argv) {
         .handle_write = NULL,
         .handle_close = NULL, // nada que liberar
     };
-    ss = selector_register(selector, socks_fd, &socks_handler, OP_READ, NULL);
+    ss = register_listeners(selector, &socks, &socks_handler);
     if (ss != SELECTOR_SUCCESS) {
         err_msg = "registering SOCKS fd";
         goto finally;
     }
+    // con el tope de conexiones lleno, socks5nio deja de leerlos (backlog)
+    socksv5_set_listeners(selector, socks.fds, socks.count);
 
     const struct fd_handler mgmt_handler = {
         .handle_read  = mgmt_passive_accept,
         .handle_write = NULL,
         .handle_close = NULL, // nada que liberar
     };
-    ss = selector_register(selector, mgmt_fd, &mgmt_handler, OP_READ, NULL);
+    ss = register_listeners(selector, &mgmt, &mgmt_handler);
     if (ss != SELECTOR_SUCCESS) {
         err_msg = "registering management fd";
         goto finally;
     }
 
-    while (!done) {
+    bool draining = false;
+    while (!force_requested) {
         err_msg = NULL;
         ss = selector_select(selector);
         if (ss != SELECTOR_SUCCESS) {
@@ -214,8 +316,27 @@ main(const int argc, char **argv) {
         }
         socksv5_timeout_sweep(selector);
         mgmt_timeout_sweep(selector);
+
+        if (stop_requested && !draining) {
+            // cierre ordenado: sin conexiones nuevas, las abiertas siguen hasta terminar
+            // (los plazos del handshake y de inactividad siguen valiendo)
+            draining = true;
+            socksv5_set_listeners(selector, NULL, 0);
+            stop_listeners(selector, &socks);
+            stop_listeners(selector, &mgmt);
+            // por stderr: stdout es el registro de accesos
+            const size_t active = socksv5_open_connections();
+            if (active > 0) {
+                fprintf(stderr, "Signal received, not accepting new connections. Waiting for %zu "
+                                "active connections to finish (Ctrl+C again to force)\n", active);
+            }
+        }
+        if (draining && socksv5_open_connections() == 0) {
+            break;
+        }
     }
-    fprintf(stdout, "Signal received, cleaning up and exiting\n");
+    fprintf(stderr, force_requested ? "Forced shutdown, cleaning up and exiting\n"
+                                    : "Signal received, no active connections left. Cleaning up and exiting\n");
 
 finally:
     if (ss != SELECTOR_SUCCESS) {
@@ -227,6 +348,7 @@ finally:
         ret = 1;
     }
 
+    socksv5_set_listeners(NULL, NULL, 0);   // el selector deja de existir
     if (selector != NULL) {
         selector_destroy(selector);
     }
@@ -238,11 +360,7 @@ finally:
     // después de selector_destroy: el selector ya no usa el fd y vaciamos la cola
     logger_destroy();
 
-    if (socks_fd >= 0) {
-        close(socks_fd);
-    }
-    if (mgmt_fd >= 0) {
-        close(mgmt_fd);
-    }
+    close_listeners(&socks);
+    close_listeners(&mgmt);
     return ret;
 }

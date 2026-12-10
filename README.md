@@ -10,6 +10,7 @@ Escrito en C11 con sockets no bloqueantes multiplexados en un único hilo.
 | Material | Ubicación |
 |---|---|
 | Informe | [`docs/informe.md`](docs/informe.md) |
+| RFC del protocolo de monitoreo (BOBI-P) | [`docs/rfc-bobi-p.txt`](docs/rfc-bobi-p.txt) |
 | Código del servidor | `src/server/` (`proxy/`, `management/`, `shared/`, `main.c`) |
 | Utilidades de la cátedra | `src/utils/` (buffer, selector, stm, parser, netutils, args) |
 | Tests unitarios | `test/` |

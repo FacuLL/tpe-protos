@@ -5,9 +5,10 @@
 
 #include "buffer.h"
 
-#define SOCKADDR_TO_HUMAN_MIN (INET6_ADDRSTRLEN + 5 + 1)
+/** "[" + IPv6 (INET6_ADDRSTRLEN ya cuenta el '\0') + "]" + ":" + puerto de 5 dígitos */
+#define SOCKADDR_TO_HUMAN_MIN (INET6_ADDRSTRLEN + 2 + 1 + 5)
 /**
- * Describe de forma humana un sockaddr:
+ * Describe de forma humana un sockaddr: "1.2.3.4:80" o "[::1]:80".
  *
  * @param buff     el buffer de escritura
  * @param buffsize el tamaño del buffer  de escritura

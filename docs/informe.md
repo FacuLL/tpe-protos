@@ -1,18 +1,24 @@
 # Informe Grupo 1 — TPE Protocolos de Comunicación 2026/2: Proxy SOCKSv5
 
+Integrantes:
+- Tobias Young
+- Renzo Cariseo
+- Francisco Fernández Sanjurjo
+- Facundo López Llopis
+
 ## 1. Índice
 
-1. Índice
-2. Descripción detallada de los protocolos y aplicaciones desarrolladas
-3. Problemas encontrados durante el diseño y la implementación
-4. Limitaciones de la aplicación
-5. Posibles extensiones
-6. Conclusiones
-7. Ejemplos de prueba
-8. Guía de instalación
-9. Instrucciones para la configuración
-10. Ejemplos de configuración y monitoreo
-11. Documento de diseño del proyecto
+1. [Índice](#1-índice)
+2. [Descripción detallada de los protocolos y aplicaciones desarrolladas](#2-descripción-detallada-de-los-protocolos-y-aplicaciones-desarrolladas)
+3. [Problemas encontrados durante el diseño y la implementación](#3-problemas-encontrados-durante-el-diseño-y-la-implementación)
+4. [Limitaciones de la aplicación](#4-limitaciones-de-la-aplicación)
+5. [Posibles extensiones](#5-posibles-extensiones)
+6. [Conclusiones](#6-conclusiones)
+7. [Ejemplos de prueba](#7-ejemplos-de-prueba)
+8. [Guía de instalación](#8-guía-de-instalación)
+9. [Instrucciones para la configuración](#9-instrucciones-para-la-configuración)
+10. [Ejemplos de configuración y monitoreo](#10-ejemplos-de-configuración-y-monitoreo)
+11. [Documento de diseño del proyecto](#11-documento-de-diseño-del-proyecto)
 
 ## 2. Descripción detallada de los protocolos y aplicaciones desarrolladas
 

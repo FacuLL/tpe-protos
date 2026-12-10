@@ -38,7 +38,7 @@ Así como el selector es el "orquestador" global de conexiones, la librería `st
 
 No se comparten handlers entre estados, ya que en general no comparten lógica. Los dividimos según las etapas del protocolo, pero también dividimos en las subetapas de lectura y escritura, ya que cambian los intereses de los file descriptors. Utilizamos los estados terminales DONE y ERROR para dar por finalizada la conexión, y en caso de error se comunica en la subetapa WRITE de la etapa donde ocurrió, con el código más específico del que dispone el protocolo.
 
-El REQUEST suma dos estados intermedios, la resolución del nombre y la conexión al origen, y COPY es un único estado que lee y escribe en ambos sentidos.
+El REQUEST suma dos estados intermedios, la resolución del nombre y la conexión al origen, y COPY es un único estado que lee y escribe en ambos sentidos. El diagrama completo de estados está en la sección 11.3.1.
 
 #### 2.1.2 Parseo de los datos de entrada
 
@@ -79,7 +79,7 @@ Se modificó la librería para que `on_arrival()` consuma directamente del buffe
 
 Una vez establecida la conexión con el origen, el servidor pasa a copiar datos en ambos sentidos hasta que ambos extremos se cierren. Cada conexión tiene dos buffers, uno por sentido, del tamaño configurado al aceptarla: lo que se lee del cliente se acumula en uno hasta escribirse en el origen, y lo que se lee del origen en el otro hasta escribirse en el cliente. Las escrituras también pueden ser parciales: el socket de destino puede aceptar menos bytes de los que hay pendientes.
 
-En un principio se implementó de tal manera que solo READ lee y WRITE escribe. Esto obliga a bloquearse luego de leer, esperando al interés write del file descriptor contrario, lo cual desaprovecha el hecho de que probablemente el socket contrario cuente con espacio para la escritura en esa iteración (select -> read -> select -> write -> select). Se optimizó consultando inmediatamente luego de la lectura si el socket es escribible, ahorrando una iteración en la mayoría de los casos (select -> read -> write -> select) y solamente bloqueando con el interés write en caso de bytes faltantes.
+En un principio se implementó de tal manera que solo READ lee y WRITE escribe. Esto obliga a bloquearse luego de leer, esperando al interés write del file descriptor contrario, lo cual desaprovecha el hecho de que probablemente el socket contrario cuente con espacio para la escritura en esa iteración (select -> read -> select -> write -> select). Se optimizó intentando escribir inmediatamente luego de la lectura, lo que ahorra una iteración en la mayoría de los casos (select -> read -> write -> select). Solo si el socket no acepta todos los bytes se espera el interés write para enviar el resto.
 
 Cuando un extremo cierra su sentido de escritura (EOF), la conexión no se cierra de inmediato y el otro sentido puede seguir transmitiendo. Es el caso de un cliente que termina de enviar su pedido y espera la respuesta. Se le avisa EOF al otro extremo recién cuando se le entregó todo lo pendiente en el buffer; hacerlo antes perdería esos datos. La conexión termina en DONE cuando ambos sentidos están cerrados y entregados. Ante un error de I/O (por ejemplo, ECONNRESET) se corta todo y se termina en ERROR.
 
@@ -92,6 +92,8 @@ Un servidor que nunca descarta conexiones queda expuesto a clientes y orígenes 
 - 30 segundos en cada intento de conexión al origen. Cada IP tiene su propio plazo y, si vence, se descarta ese intento y se pasa a la siguiente dirección (ver 2.1.4). En el peor caso, un nombre con N direcciones que no responden demora N × 30 s.
 - 5 segundos de gracia para informar errores. Si al vencer un plazo el estado puede informar el error, se le responde al cliente y se le da este margen para que reciba la respuesta. Si el cliente no lee y la escritura no se completa, la conexión se cierra igual al terminar la gracia.
 - Inactividad en COPY: 300 segundos. Una vez establecida la conexión, se cierra si no hay tráfico en ningún sentido durante ese tiempo. Esto libera conexiones abandonadas cuyo otro extremo no haya podido enviar FIN o RST.
+
+Para poder responder al vencer un plazo, extendimos `stm.h` con un handler `on_timeout` por estado. Al vencer el plazo de una conexión, el estado actual decide cómo seguir. La resolución responde 0x04, y el intento de conexión pasa a la siguiente IP o responde 0x06 si no quedan más. Los estados que no lo definen cierran la conexión.
 
 Los plazos no usan un temporizador por conexión. Las conexiones vivas se mantienen en una lista, y después de cada vuelta del selector se compara cada una contra el plazo que corresponde a su estado. Para no recorrer la lista en cada evento, entre un recorrido y el siguiente pasan al menos 250 ms. Para que se revise aunque no haya actividad, el pselect tiene un timeout de 1 segundo. Así, un plazo se detecta como mucho 1 segundo después de vencer.
 
@@ -270,7 +272,7 @@ Las mediciones se hicieron sobre loopback. En una red real, el ancho de banda y 
 
 ### 4.1 Conexiones simultáneas
 
-El servidor atiende a lo sumo 504 conexiones simultáneas. El límite viene de `select()`, que solo admite descriptores menores a 1024 (ver 2.1.8), y cada conexión usa dos: el del cliente y el del origen. Se reservan algunos para el propio servidor. Subir el límite de descriptores del proceso no cambia el tope.
+El servidor atiende a lo sumo 504 conexiones simultáneas. El tope sale del menor entre el límite de descriptores del proceso y 1024, porque `select()` solo admite descriptores menores a ese valor (ver 2.1.8). Se reservan 16 para el propio servidor, y cada conexión usa dos, uno para el cliente y otro para el origen. Subir el límite del proceso por encima de 1024 no cambia el tope, pero si es menor, el tope baja en proporción.
 
 Las conexiones que superan el tope no se rechazan: esperan en la cola del sistema operativo y entran a medida que se libera lugar. La prueba lo confirma: con un tope reducido a 24 y 40 clientes, 16 esperaron sin recibir respuesta y sin consumo de CPU, y fueron entrando a medida que se cerraban las demás. El costo es que el cliente no sabe que está esperando. Si esa cola también se llena, el sistema descarta los intentos nuevos y el cliente percibe una conexión lenta o fallida.
 
@@ -313,7 +315,7 @@ Cada conexión reserva dos buffers del tamaño configurado. El valor por defecto
 
 Con buffers grandes, el throughput de una conexión se triplica, pero la memoria crece en proporción. El tamaño es único para todas las conexiones, y un cambio solo afecta a las nuevas.
 
-Decidimos mantener el valor por defecto en 4 KiB. Con ese valor, el proxy transfirió alrededor de 1,7 GB/s (unos 14 Gbps) con una conexión y alrededor de 2 GB/s en total con varias. Un enlace de 1 Gbps entrega unos 125 MB/s, así que el proxy lo satura usando menos de un 10% de un núcleo, con unos 4 MiB de memoria con el tope de conexiones completo.
+Decidimos mantener el valor por defecto en 4 KiB. Con ese valor, el proxy transfirió alrededor de 1,7 GB/s (unos 14 Gbps) con una conexión y alrededor de 2 GB/s en total con varias. Un enlace de 1 Gbps entrega unos 125 MB/s, así que el proxy lo satura usando menos de un 10% de un núcleo, con unos 6 MiB de memoria con el tope de conexiones completo.
 
 ### 4.4 Resolución de nombres y conexión al origen
 
@@ -559,20 +561,20 @@ salida: 4
 ### 11.1 Arquitectura
 
 ```
-                     ┌──────────── socks5d (un hilo + hilo DNS) ─────────────┐
- clientes SOCKS ────►│ proxy/ (socks5nio + parsers + estados)                │
+                     ┌──────────── socks5d (un hilo + hilos DNS) ────────────┐
+ clientes SOCKS ────►│ proxy/ (socks5nio ─► stm ─► parsers)                  │
                      │        │ usa                                          │
                      │        ▼                                              │
                      │ shared/  users · metrics · config · logger ──► stdout │
                      │        ▲                                              │
                      │        │                                              │
- cliente admin ─────►│ management/ (mgmt)                                    │
+ cliente BOBI-P ────►│ management/ (mgmt)                                    │
                      │                                                       │
-                     │ utils/ selector (select) · stm · buffer · parser      │
+                     │ utils/ selector (pselect) · stm · buffer · parser     │
                      └───────────────────────────────────────────────────────┘
 ```
 
-- Un único hilo atiende todos los sockets con el selector (I/O no bloqueante multiplexada). La resolución DNS, que bloquea, corre en otro hilo y avisa al selector con `selector_notify_block`.
+- Un único hilo atiende todos los sockets con el selector (I/O no bloqueante multiplexada). La resolución DNS, que bloquea, corre en un hilo aparte por cada resolución y avisa al selector con `selector_notify_block`.
 - Los módulos de `shared/` guardan su estado en variables `static` (solo se modifican a través de sus funciones) y no usan mutex: por contrato se invocan únicamente desde el hilo del selector, nunca desde el hilo DNS.
 
 ### 11.2 Registro de accesos (logger)
@@ -591,7 +593,33 @@ log_access() ─► arma la línea ─► cola en memoria (64 KiB) ─► OP_WRI
 
 #### 11.3.1 Proxy
 
-TODO (Facu / Fran): diagramas de estados del proxy.
+Estados de cada conexión SOCKS5 (ver 2.1.1):
+
+```
+ +--------------------+    +---------------------+    +--------------+
+ | AUTH_USERPASS_READ |--->| AUTH_USERPASS_WRITE |--->| REQUEST_READ |--------------+
+ +--------------------+    +---------------------+    +--------------+              |
+            ^                       | 0x01          IP  |         | FQDN      falla |
+            |                       v                   |         v                 |
+ +--------------------+        +---------+              | +----------------+--+     |
+ |    HELLO_WRITE     |--0xFF->|  ERROR  |              | | REQUEST_RESOLV |<-+ DNS |
+ +--------------------+        +---------+              | +----------------+--------+
+            ^                       ^                   |         |                 |
+            |                       |                   v         v                 |
+ +--------------------+             |             +--------------------+            |
+ |     HELLO_READ     |             | sig. IP +-->| REQUEST_CONNECTING |            |
+ +--------------------+             |         +---+--------------------+            |
+            ^                       |                       |                       |
+            |                       |                       v                       |
+         accept                     |             +--------------------+            |
+                                    +-- otro REP -|   REQUEST_WRITE    |<-----------+
+                                                  +--------------------+
+                            +------+    +------+            |
+                            | DONE |<---| COPY |<---- 0x00 -+
+                            +------+    +------+
+```
+
+Los errores de I/O o de parseo y el vencimiento del plazo de negociación llevan a ERROR desde cualquier estado.
 
 #### 11.3.2 Management
 

@@ -1,9 +1,9 @@
-# Informe Grupo 1 — TPE Protocolos de Comunicación 2026/2: Proxy SOCKSv5
+# Informe Grupo 1 — TPE Protocolos de Comunicación ITBA 2026/2: Proxy SOCKSv5
 
 Integrantes:
 - Tobias Young
 - Renzo Cariseo
-- Francisco Fernández Sanjurjo
+- Francisco Fernandez Sanjurjo
 - Facundo López Llopis
 
 ## 1. Índice

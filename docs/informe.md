@@ -203,8 +203,23 @@ Permite responder "¿quién se conectó a tal sitio y cuándo?" con herramientas
 
 #### 2.2.4 Usuarios y configuración en tiempo de ejecución
 
-- Usuarios: hasta 128, en memoria. Se cargan con `-u` y management puede dar altas, bajas y cambios de contraseña sin reiniciar. Nombre y contraseña de 1 a 255 caracteres imprimibles (límite de RFC 1929); el nombre no admite `:`.
-- Configuración: tamaño de los buffers de I/O por conexión (entre 512 B y 1 MiB, por defecto 4 KiB). Los disectores de credenciales on/off son de la 2ª entrega: hasta entonces `SET DISSECTORS` responde `-ERR UNSUPPORTED`.
+**Usuarios**
+
+El servidor admite hasta 128 usuarios, guardados en memoria en un arreglo fijo. Se los busca de forma lineal: con esa cantidad no hace falta una estructura más compleja. No hay usuarios por defecto, así que si no se carga ninguno, nadie puede usar el proxy hasta que se dé de alta uno.
+
+Los usuarios se pueden crear de dos formas:
+
+- Al iniciar el servidor, con `-u usuario:clave`, hasta 10 usuarios.
+- En tiempo de ejecución, desde management, sin reiniciar el servidor: `ADDUSER` da de alta, `DELUSER` da de baja, `PASSWD` cambia la clave y `USERS` los lista.
+
+La clave solo se verifica al autenticarse. Por eso, dar de baja a un usuario o cambiarle la clave no corta las conexiones que ya tenía abiertas (ver sección 9).
+
+El tope de conexiones simultáneas (ver 4.1) es global y no se reparte entre usuarios: un solo usuario puede ocuparlas todas.
+
+**Configuración**
+
+- Tamaño de los buffers de I/O por conexión: entre 512 B y 1 MiB, 4 KiB por defecto.
+- Los disectores de credenciales (on/off) son de la 2ª entrega. Hasta entonces, `SET DISSECTORS` responde `-ERR UNSUPPORTED`.
 - Desde cuándo rige cada cambio: ver la sección 9.
 
 ## 3. Problemas encontrados durante el diseño y la implementación
@@ -312,6 +327,9 @@ Decidimos mantener el default en 4 KiB. Con ese valor, el proxy transfirió alre
 - Escribir sobre un archivo regular puede demorar el servidor si el disco está lento, porque el sistema no permite hacer esa escritura sin bloquear.
 - Las direcciones IPv6 se registran sin corchetes (`::1:51234`), lo que vuelve ambiguo dónde termina la dirección y empieza el puerto.
 - Hay un máximo de 128 usuarios y 4 sesiones de monitoreo simultáneas.
+- El nombre y la clave de cada usuario tienen entre 1 y 255 caracteres imprimibles sin espacios, el máximo que permite RFC 1929 (un byte de largo); el espacio no se admite porque separa los argumentos en management. El nombre no admite `:`, porque es el separador de `-u usuario:clave`.
+- No hay un cupo de conexiones por usuario: uno solo puede ocupar todas las conexiones disponibles y dejar sin servicio al resto.
+- No hay estadísticas por usuario ni una herramienta que las resuma. Para saber qué hizo un usuario hay que guardar la salida del servidor en un archivo (`./bin/socks5d … > access.log`) y filtrarla a mano, por ejemplo con `grep juan access.log | cut -f5` para ver a qué destinos se conectó. El registro tampoco incluye los bytes transferidos por conexión, así que no se puede saber cuánto tráfico generó cada usuario.
 
 ## 5. Posibles extensiones
 
